@@ -13,12 +13,16 @@ from config import (
     LISTA_CATEGORIAS,
     REGRAS_CATEGORIA,
     formatar_reais,
+    ler_json,
     ler_segredo,
     normalizar_texto,
     obter_gemini_client,
     obter_http_session,
     preparar_imagem_base,
+    salvar_json,
 )
+
+ARQUIVO_EAN_APRENDIDOS = "codigos_ean_aprendidos.json"
 
 
 # --- Categorização Automática ---
@@ -228,9 +232,119 @@ def _montar_nome_produto_ean(nome, marca="", qtd=""):
     return " ".join(p for p in partes if p).strip()
 
 
+def _formatar_nome_produto(texto):
+    t = re.sub(r"\s+", " ", str(texto or "")).strip(" .-|:")
+    if not t:
+        return ""
+    if t.isupper():
+        t = t.title()
+        t = re.sub(r"\b(\d+)\s*(Kg|G|Ml|L|Un)\b", lambda m: f"{m.group(1)}{m.group(2).lower()}", t)
+    return t
+
+
 @st.cache_resource
 def _obter_cache_ean():
-    return {}
+    dados = ler_json(ARQUIVO_EAN_APRENDIDOS, dict)
+    return dados if isinstance(dados, dict) else {}
+
+
+def memorizar_produto_ean(codigo, nome_produto, api_key=""):
+    cod = re.sub(r"\D", "", str(codigo or ""))
+    nome_ok = str(nome_produto or "").strip()
+    if len(cod) not in (8, 12, 13, 14) or len(nome_ok) < 2:
+        return None
+    res = {
+        "codigo": cod,
+        "produto": nome_ok,
+        "categoria": identificar_categoria(nome_ok, api_key),
+        "fonte": "Memorizado",
+    }
+    cache = _obter_cache_ean()
+    cache[cod] = res
+    try:
+        salvar_json(ARQUIVO_EAN_APRENDIDOS, cache)
+    except Exception:
+        pass
+    return res
+
+
+def _buscar_ean_web_gratuita(cod, api_key=""):
+    http = obter_http_session()
+    headers_web = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-A536E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+        "Accept-Language": "pt-BR,pt;q=0.9",
+    }
+
+    # A) Página pública do Bluesoft Cosmos
+    try:
+        rc = http.get(f"https://cosmos.bluesoft.com.br/produtos/{cod}", headers=headers_web, timeout=5)
+        if rc.status_code == 200:
+            m_tit = re.search(r"<title[^>]*>(.*?)</title>", rc.text, re.IGNORECASE | re.DOTALL)
+            if m_tit:
+                tit = html.unescape(re.sub(r"\s+", " ", m_tit.group(1))).strip()
+                if cod in tit and "gtin" in tit.lower() and "cloudflare" not in tit.lower() and "moment" not in tit.lower():
+                    nome_cos = re.split(r"\s*[-–|]\s*GTIN", tit, flags=re.IGNORECASE)[0].strip()
+                    if 3 <= len(nome_cos) <= 100 and cod not in nome_cos:
+                        return _formatar_nome_produto(nome_cos)
+    except Exception:
+        pass
+
+    # B) Busca gratuita no DuckDuckGo (HTML / Lite)
+    trechos = []
+    for url_ddg, data_ddg in (
+        ("https://html.duckduckgo.com/html/", {"q": f'"{cod}"'}),
+        ("https://lite.duckduckgo.com/lite/", {"q": cod}),
+    ):
+        try:
+            r = http.post(url_ddg, data=data_ddg, headers=headers_web, timeout=6)
+            if r.status_code != 200 or "anomaly" in r.text.lower() or "captcha" in r.text.lower():
+                continue
+            for m in re.finditer(r'class="result__(?:a|snippet)"[^>]*>(.*?)</(?:a|div|td)>', r.text, re.IGNORECASE | re.DOTALL):
+                txt = html.unescape(re.sub(r"<[^>]+>", " ", m.group(1)))
+                txt = re.sub(r"\s+", " ", txt).strip()
+                if txt and len(txt) >= 5:
+                    trechos.append(txt[:180])
+            if not trechos:
+                for m in re.finditer(r"class=['\"]result-link['\"][^>]*>(.*?)</a>", r.text, re.IGNORECASE | re.DOTALL):
+                    txt = html.unescape(re.sub(r"<[^>]+>", " ", m.group(1)))
+                    txt = re.sub(r"\s+", " ", txt).strip()
+                    if txt and len(txt) >= 5:
+                        trechos.append(txt[:180])
+            if trechos:
+                break
+        except Exception:
+            continue
+
+    if not trechos:
+        return ""
+
+    # Se tiver Gemini, limpa os títulos encontrados usando a chamada gratuita normal
+    if api_key:
+        try:
+            resumo_busca = "\n".join(f"- {t}" for t in trechos[:6])
+            resp = obter_gemini_client(api_key).models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=(
+                    f"Resultados da web para o código de barras brasileiro {cod}:\n{resumo_busca}\n\n"
+                    f"Responda APENAS com o nome curto e claro do produto (produto, marca e peso/volume). "
+                    f"Se os resultados não forem de um produto real, responda apenas: NAO_ENCONTRADO"
+                ),
+            )
+            nome = str(getattr(resp, "text", "") or "").strip().splitlines()[0]
+            nome = re.sub(r"^(produto|nome)\s*:\s*", "", nome, flags=re.IGNORECASE).strip(" .\"'*`")
+            nn = normalizar_texto(nome)
+            if nome and "nao_encontrado" not in nn and "nao encontrad" not in nn and "nao sei" not in nn and 4 <= len(nome) <= 100 and cod not in nome:
+                return _formatar_nome_produto(nome)
+        except Exception:
+            pass
+
+    for t in trechos[:4]:
+        if "gtin" in t.lower() or cod in t:
+            limpo = re.split(r"\s*[-–|]\s*(?:GTIN|Cosmos|Preço|Compare)", t, flags=re.IGNORECASE)[0]
+            limpo = re.sub(rf"\b{re.escape(cod)}\b\s*[-–:]*\s*", "", limpo).strip(" -–:|.")
+            if 4 <= len(limpo) <= 80:
+                return _formatar_nome_produto(limpo)
+    return ""
 
 
 def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
@@ -239,17 +353,18 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
         return None
 
     cache = _obter_cache_ean()
-    if cod in cache and cache[cod].get("produto"):
+    if cod in cache and isinstance(cache[cod], dict) and cache[cod].get("produto"):
         return cache[cod]
 
     http = obter_http_session()
 
-    # 1) Cosmos Bluesoft (opcional via Secret COSMOS_TOKEN — base brasileira de supermercados)
+    # 1) Cosmos Bluesoft API (lê COSMOS_TOKEN dos Secrets com segurança)
     if cosmos_token := ler_segredo("COSMOS_TOKEN"):
+        cosmos_ua = ler_segredo("COSMOS_USER_AGENT") or "Cosmos-API-Request"
         try:
             r_cos = http.get(
                 f"https://api.cosmos.bluesoft.com.br/gtins/{cod}.json",
-                headers={"X-Cosmos-Token": cosmos_token, "User-Agent": "ListaiApp/1.0"},
+                headers={"X-Cosmos-Token": cosmos_token, "User-Agent": cosmos_ua},
                 timeout=5,
             )
             if r_cos.status_code == 200:
@@ -257,7 +372,7 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
                 desc = str(dc.get("description") or "").strip()
                 marca = str((dc.get("brand") or {}).get("name") or "").strip()
                 if desc:
-                    nome_ok = _montar_nome_produto_ean(desc, marca)
+                    nome_ok = _formatar_nome_produto(_montar_nome_produto_ean(desc, marca))
                     res = {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Cosmos"}
                     cache[cod] = res
                     return res
@@ -266,6 +381,7 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
 
     # 2) Open Food Facts e bases irmãs (100% gratuito, sem chave)
     dominios = (
+        "https://br.openfoodfacts.org",
         "https://world.openfoodfacts.org",
         "https://world.openproductsfacts.org",
         "https://world.openbeautyfacts.org",
@@ -286,22 +402,41 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
                     marca = str(p.get("brands") or "").split(",")[0].strip()
                     qtd = str(p.get("quantity") or "").strip()
                     if nome:
-                        nome_ok = _montar_nome_produto_ean(nome, marca, qtd)
+                        nome_ok = _formatar_nome_produto(_montar_nome_produto_ean(nome, marca, qtd))
                         res = {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "OpenFoodFacts"}
                         cache[cod] = res
                         return res
         except Exception:
             continue
 
-    # 3) Busca na Web via Gemini + Google Search (produtos brasileiros não cadastrados no OpenFoodFacts)
+    # 3) UPCitemdb Trial (gratuito, sem chave)
+    try:
+        r_upc = http.get("https://api.upcitemdb.com/prod/trial/lookup", params={"upc": cod}, timeout=5)
+        if r_upc.status_code == 200:
+            itens_u = r_upc.json().get("items") or []
+            if itens_u and itens_u[0].get("title"):
+                nome_u = _formatar_nome_produto(itens_u[0]["title"])
+                res = {"codigo": cod, "produto": nome_u, "categoria": identificar_categoria(nome_u, api_key), "fonte": "UPCitemdb"}
+                cache[cod] = res
+                return res
+    except Exception:
+        pass
+
+    # 4) Busca web gratuita (Cosmos público + DuckDuckGo)
+    if nome_web := _buscar_ean_web_gratuita(cod, api_key):
+        res = {"codigo": cod, "produto": nome_web, "categoria": identificar_categoria(nome_web, api_key), "fonte": "Web"}
+        cache[cod] = res
+        return res
+
+    # 5) Gemini + Google Search (caso a chave Gemini seja conta paga)
     if api_key:
         try:
             from google.genai import types
             resp_ia = obter_gemini_client(api_key).models.generate_content(
                 model="gemini-3.5-flash-lite",
                 contents=(
-                    f"Qual é o produto vendido em supermercados no Brasil com código de barras EAN/GTIN {cod}? "
-                    f"Responda APENAS com o nome curto e claro do produto (produto, marca e peso/volume, ex: Cobertura Morango Selecta 300g). "
+                    f"Qual é o produto vendido no Brasil com código de barras EAN/GTIN {cod}? "
+                    f"Responda APENAS com o nome curto do produto (produto, marca e peso/volume). "
                     f"Se não tiver certeza absoluta, responda apenas: NAO_ENCONTRADO"
                 ),
                 config=types.GenerateContentConfig(
@@ -320,15 +455,16 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
                 and 4 <= len(txt_ia) <= 100
                 and cod not in txt_ia
             ):
-                res = {"codigo": cod, "produto": txt_ia, "categoria": identificar_categoria(txt_ia, api_key), "fonte": "GoogleSearch"}
+                nome_g = _formatar_nome_produto(txt_ia)
+                res = {"codigo": cod, "produto": nome_g, "categoria": identificar_categoria(nome_g, api_key), "fonte": "GoogleSearch"}
                 cache[cod] = res
                 return res
         except Exception:
             pass
 
-    # 4) Fallback com texto da embalagem lido na foto
+    # 6) Fallback com texto da embalagem lido na foto
     if nome_embalagem and len(nome_embalagem.strip()) >= 3:
-        nome_ok = nome_embalagem.strip()
+        nome_ok = _formatar_nome_produto(nome_embalagem)
         return {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Embalagem"}
 
     return {"codigo": cod, "produto": "", "categoria": "Outros", "fonte": ""}
@@ -412,6 +548,7 @@ def reconhecer_compra_por_texto_ou_link(entrada, api_key):
 def _aplicar_produto_barcode_no_form(info_bc, versao):
     if info_bc and info_bc.get("produto"):
         cat_ok = info_bc["categoria"] if info_bc.get("categoria") in LISTA_CATEGORIAS else "✨ Automática"
+        st.session_state.pop("ean_para_aprender", None)
         st.session_state.update({
             "valor_produto": info_bc["produto"],
             "valor_quantidade": 1,
@@ -433,7 +570,6 @@ def _processar_imagem_pix(raw_bytes, api_key, versao):
             img_ocr = preparar_imagem_base(raw_bytes, max_lado=1600, quality=90, melhorar_contraste=True) or raw_bytes
             qr_url, cod_local = tentar_ler_codigos_imagem(img_ocr)
 
-            # 1) Se leu código de barras localmente, já consulta o produto direto
             if cod_local:
                 info_bc = consultar_produto_por_codigo_barras(cod_local, api_key or "")
                 if info_bc and info_bc.get("produto"):
@@ -442,10 +578,12 @@ def _processar_imagem_pix(raw_bytes, api_key, versao):
                     return
 
             if not api_key:
+                if cod_local:
+                    st.session_state["ean_para_aprender"] = cod_local
+                    return
                 st.warning("Configure a Chave Gemini em **👤 Perfil → Inteligência Artificial** (ou use a aba **🔢 Código**).")
                 return
 
-            # 2) Se leu QR Code de NFC-e localmente, tenta buscar os itens
             res_ocr = None
             if qr_url:
                 try:
@@ -455,18 +593,16 @@ def _processar_imagem_pix(raw_bytes, api_key, versao):
                 except Exception:
                     pass
 
-            # 3) Leitura visual por IA (cupom, etiqueta ou código de barras)
             if res_ocr is None:
                 res_ocr = reconhecer_compra_por_foto(img_ocr, api_key, mime_type="image/jpeg")
 
-            # Se encontrou itens com preço (cupom ou etiqueta), abre revisão
             if res_ocr.get("itens"):
                 st.session_state["ultimo_cupom_hash"] = hc
                 st.session_state["itens_foto_lidos"] = res_ocr
+                st.session_state.pop("ean_para_aprender", None)
                 st.rerun()
                 return
 
-            # Se encontrou código de barras (ou produto na embalagem) sem preço
             cod_ia = res_ocr.get("codigo_barras") or cod_local
             prod_emb = res_ocr.get("produto_embalagem", "")
             if cod_ia:
@@ -475,7 +611,7 @@ def _processar_imagem_pix(raw_bytes, api_key, versao):
                     st.session_state["ultimo_cupom_hash"] = hc
                     _aplicar_produto_barcode_no_form(info_bc, versao)
                     return
-                st.warning(f"Código **{cod_ia}** lido, mas esse produto ainda não foi encontrado. Digite o nome dele acima!")
+                st.session_state["ean_para_aprender"] = cod_ia
                 return
 
             if prod_emb:
@@ -890,6 +1026,7 @@ def _processar_leitura_automatica_pix(valor, api_key, versao):
         return
 
     if txt.lower().startswith(("http://", "https://")):
+        st.session_state.pop("ean_para_aprender", None)
         if not api_key:
             st.warning("QR Code de nota lido! Configure a Chave Gemini em **👤 Perfil → Inteligência Artificial** para extrair os itens.")
             return
@@ -912,7 +1049,7 @@ def _processar_leitura_automatica_pix(valor, api_key, versao):
         if info_bc and info_bc.get("produto"):
             _aplicar_produto_barcode_no_form(info_bc, versao)
             return
-        st.warning(f"Código **{cod_limpo}** lido, mas esse produto ainda não foi encontrado. Digite o nome dele acima!")
+        st.session_state["ean_para_aprender"] = cod_limpo
 
 
 def renderizar_leitor_pix(api_key, merc_atual, versao):
@@ -983,7 +1120,7 @@ def renderizar_leitor_pix(api_key, merc_atual, versao):
                         if info_bc and info_bc.get("produto"):
                             _aplicar_produto_barcode_no_form(info_bc, versao)
                         else:
-                            st.warning(f"Código **{cod_limpo}** não encontrado. Digite o nome do produto acima.")
+                            st.session_state["ean_para_aprender"] = cod_limpo
 
             else:
                 st.caption("Igual ao **Pix Copia e Cola**: cole o link do QR Code da Nota Fiscal (SEFAZ) ou o texto do cupom.")
@@ -1010,6 +1147,16 @@ def renderizar_leitor_pix(api_key, merc_atual, versao):
                                     st.rerun()
                             except Exception as err_nfce:
                                 st.warning(f"⚠️ Não foi possível ler esse link/texto: {err_nfce} — tente pela **📷 Câmera**.")
+
+            if ean_pend := st.session_state.get("ean_para_aprender"):
+                with st.container(border=True):
+                    st.info(f"🏷️ Código **{ean_pend}** lido! Não encontrei esse item na base — digite o nome uma vez para eu memorizar:")
+                    nome_mem = st.text_input("Nome do produto", placeholder="Ex: Arroz Kika 5kg", key=f"ean_mem_in_{versao}_{ean_pend}")
+                    if st.button("✅ Usar e memorizar código", type="primary", use_container_width=True, key=f"btn_mem_{versao}_{ean_pend}"):
+                        if len(nome_mem.strip()) < 2:
+                            st.warning("Digite o nome do produto.")
+                        elif info_mem := memorizar_produto_ean(ean_pend, nome_mem.strip(), api_key or ""):
+                            _aplicar_produto_barcode_no_form(info_mem, versao)
             return None
 
         # --- Revisão e Edição dos Itens Lidos (Etiqueta / Cupom com preço) ---
