@@ -228,11 +228,20 @@ def _montar_nome_produto_ean(nome, marca="", qtd=""):
     return " ".join(p for p in partes if p).strip()
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_resource
+def _obter_cache_ean():
+    return {}
+
+
 def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
     cod = re.sub(r"\D", "", str(codigo or ""))
     if len(cod) not in (8, 12, 13, 14):
         return None
+
+    cache = _obter_cache_ean()
+    if cod in cache and cache[cod].get("produto"):
+        return cache[cod]
+
     http = obter_http_session()
 
     # 1) Cosmos Bluesoft (opcional via Secret COSMOS_TOKEN — base brasileira de supermercados)
@@ -249,7 +258,9 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
                 marca = str((dc.get("brand") or {}).get("name") or "").strip()
                 if desc:
                     nome_ok = _montar_nome_produto_ean(desc, marca)
-                    return {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Cosmos"}
+                    res = {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Cosmos"}
+                    cache[cod] = res
+                    return res
         except Exception:
             pass
 
@@ -276,11 +287,46 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
                     qtd = str(p.get("quantity") or "").strip()
                     if nome:
                         nome_ok = _montar_nome_produto_ean(nome, marca, qtd)
-                        return {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "OpenFoodFacts"}
+                        res = {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "OpenFoodFacts"}
+                        cache[cod] = res
+                        return res
         except Exception:
             continue
 
-    # 3) Fallback com texto da embalagem lido na foto ou IA
+    # 3) Busca na Web via Gemini + Google Search (produtos brasileiros não cadastrados no OpenFoodFacts)
+    if api_key:
+        try:
+            from google.genai import types
+            resp_ia = obter_gemini_client(api_key).models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=(
+                    f"Qual é o produto vendido em supermercados no Brasil com código de barras EAN/GTIN {cod}? "
+                    f"Responda APENAS com o nome curto e claro do produto (produto, marca e peso/volume, ex: Cobertura Morango Selecta 300g). "
+                    f"Se não tiver certeza absoluta, responda apenas: NAO_ENCONTRADO"
+                ),
+                config=types.GenerateContentConfig(
+                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                    temperature=0.1,
+                ),
+            )
+            txt_ia = str(getattr(resp_ia, "text", "") or "").strip().splitlines()[0]
+            txt_ia = re.sub(r"^(produto|nome)\s*:\s*", "", txt_ia, flags=re.IGNORECASE).strip(" .\"'*`")
+            txt_norm = normalizar_texto(txt_ia)
+            if (
+                txt_ia
+                and "nao_encontrado" not in txt_norm
+                and "nao encontrad" not in txt_norm
+                and "nao sei" not in txt_norm
+                and 4 <= len(txt_ia) <= 100
+                and cod not in txt_ia
+            ):
+                res = {"codigo": cod, "produto": txt_ia, "categoria": identificar_categoria(txt_ia, api_key), "fonte": "GoogleSearch"}
+                cache[cod] = res
+                return res
+        except Exception:
+            pass
+
+    # 4) Fallback com texto da embalagem lido na foto
     if nome_embalagem and len(nome_embalagem.strip()) >= 3:
         nome_ok = nome_embalagem.strip()
         return {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Embalagem"}
@@ -387,7 +433,7 @@ def _processar_imagem_pix(raw_bytes, api_key, versao):
             img_ocr = preparar_imagem_base(raw_bytes, max_lado=1600, quality=90, melhorar_contraste=True) or raw_bytes
             qr_url, cod_local = tentar_ler_codigos_imagem(img_ocr)
 
-            # 1) Se leu código de barras localmente, já consulta o produto direto (mesmo sem IA!)
+            # 1) Se leu código de barras localmente, já consulta o produto direto
             if cod_local:
                 info_bc = consultar_produto_por_codigo_barras(cod_local, api_key or "")
                 if info_bc and info_bc.get("produto"):
@@ -429,7 +475,7 @@ def _processar_imagem_pix(raw_bytes, api_key, versao):
                     st.session_state["ultimo_cupom_hash"] = hc
                     _aplicar_produto_barcode_no_form(info_bc, versao)
                     return
-                st.warning(f"Código **{cod_ia}** lido, mas esse produto ainda não está na base gratuita. Digite o nome dele acima!")
+                st.warning(f"Código **{cod_ia}** lido, mas esse produto ainda não foi encontrado. Digite o nome dele acima!")
                 return
 
             if prod_emb:
@@ -582,7 +628,7 @@ _SCANNER_CSS = """
 }
 """
 
-_SCANNER_JS = """
+_SCANNER_JS = r"""
 export default function (component) {
   const { parentElement, setTriggerValue } = component;
   const video = parentElement.querySelector("#pix-video");
@@ -654,8 +700,8 @@ export default function (component) {
   function isValidAutoCode(raw) {
     const val = (raw || "").trim();
     if (!val) return false;
-    if (/^https?:\\/\\//i.test(val)) return true;
-    const digits = val.replace(/\\D/g, "");
+    if (/^https?:\/\//i.test(val)) return true;
+    const digits = val.replace(/\D/g, "");
     return val === digits && [8, 12, 13, 14].includes(digits.length);
   }
 
@@ -736,6 +782,9 @@ export default function (component) {
         if (caps && caps.torch && torchBtn) {
           torchBtn.style.display = "inline-block";
         }
+        if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+          track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+        }
       }
 
       const det = await ensureDetector();
@@ -766,8 +815,12 @@ export default function (component) {
       c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
       const dataUrl = c.toDataURL("image/jpeg", 0.9);
       done = true;
-      setStatus("🔍 Lendo imagem...");
+      setStatus("📸 Foto capturada");
       stopCamera();
+      if (startBtn) {
+        startBtn.textContent = "🔄 Ligar câmera novamente";
+        startBtn.style.display = "inline-block";
+      }
       setTriggerValue("captured", { image_b64: dataUrl, ts: Date.now() });
     };
   }
@@ -859,7 +912,7 @@ def _processar_leitura_automatica_pix(valor, api_key, versao):
         if info_bc and info_bc.get("produto"):
             _aplicar_produto_barcode_no_form(info_bc, versao)
             return
-        st.warning(f"Código **{cod_limpo}** lido automaticamente, mas esse produto ainda não está na base gratuita. Digite o nome dele acima!")
+        st.warning(f"Código **{cod_limpo}** lido, mas esse produto ainda não foi encontrado. Digite o nome dele acima!")
 
 
 def renderizar_leitor_pix(api_key, merc_atual, versao):
@@ -918,7 +971,7 @@ def renderizar_leitor_pix(api_key, merc_atual, versao):
                     _processar_imagem_pix(f_cup.getvalue(), api_key, versao)
 
             elif modo == "🔢 Código":
-                st.caption("Digite os números do código de barras (ou use um leitor USB/Bluetooth) para identificar o produto grátis:")
+                st.caption("Digite os números do código de barras (ou use um leitor USB/Bluetooth) para identificar o produto:")
                 cod_dig = st.text_input("Código de barras (EAN)", placeholder="Ex: 7891910000197", key=f"ean_in_{versao}", label_visibility="collapsed")
                 if st.button("🔎 Buscar produto pelo código", type="primary", use_container_width=True, key=f"btn_ean_{versao}"):
                     cod_limpo = re.sub(r"\D", "", cod_dig)
@@ -930,7 +983,7 @@ def renderizar_leitor_pix(api_key, merc_atual, versao):
                         if info_bc and info_bc.get("produto"):
                             _aplicar_produto_barcode_no_form(info_bc, versao)
                         else:
-                            st.warning(f"Código **{cod_limpo}** não encontrado na base gratuita. Digite o nome do produto acima.")
+                            st.warning(f"Código **{cod_limpo}** não encontrado. Digite o nome do produto acima.")
 
             else:
                 st.caption("Igual ao **Pix Copia e Cola**: cole o link do QR Code da Nota Fiscal (SEFAZ) ou o texto do cupom.")
