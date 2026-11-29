@@ -4,3 +4,6 @@ google-genai
 streamlit-geolocation
 requests
 opencv-python-headless
+pyzbar
+pillow
+pillow-heif

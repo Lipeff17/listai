@@ -696,6 +696,34 @@ def renderizar_editor_foto_perfil(usuario, rascunho):
                 st.rerun()
 
 
+def _processar_upload_foto_perfil(f_up, usuario_atual):
+    if f_up is None:
+        return
+    raw = f_up.getvalue()
+    hf = hashlib.sha256(raw).hexdigest()
+    if hf == st.session_state.get("ultima_foto_hash"):
+        return
+    try:
+        base_bytes = preparar_imagem_base(raw)
+        if base_bytes is None:
+            ext = os.path.splitext(f_up.name.lower())[1].lstrip(".")
+            ext = "jpg" if ext in ("jpeg", "jfif") else ext
+            if ext not in EXTENSOES_FOTO:
+                raise ValueError("Formato não suportado. Envie uma imagem JPG, PNG, WEBP ou HEIC.")
+            remover_foto_perfil(usuario_atual)
+            with open(obter_arquivo_usuario(usuario_atual, f"foto_perfil.{ext}"), "wb") as f:
+                f.write(raw)
+            st.session_state["ultima_foto_hash"] = hf
+            st.session_state.update({"foto_versao": st.session_state.get("foto_versao", 0) + 1, "msg_sucesso": "Foto atualizada!"})
+        else:
+            limpar_estado_editor_foto()
+            st.session_state["ultima_foto_hash"] = hf
+            st.session_state.update({"foto_rascunho": base_bytes, "editando_foto": True, "foto_versao": st.session_state.get("foto_versao", 0) + 1})
+    except ValueError as err_foto:
+        st.session_state.update({"foto_versao": st.session_state.get("foto_versao", 0) + 1, "msg_foto_erro": str(err_foto)})
+    st.rerun()
+
+
 def _ao_alternar_item_lista(dono_lista, item_id, chk_key):
     atualizar_item_pre_lista(dono_lista, item_id, Comprado=bool(st.session_state.get(chk_key, False)))
 
@@ -1645,30 +1673,10 @@ def pagina_perfil(ctx):
             with c_av:
                 with st.container(key="avatar_clicavel"):
                     st.markdown(f'<div class="listai-avatar-wrap">{avatar_html(nome_usuario, usuario_atual, 78, True)}<span class="listai-cam-badge">📷</span></div>', unsafe_allow_html=True)
-                    if (f_up := st.file_uploader("Foto", type=None, label_visibility="collapsed", key=f"up_foto_{st.session_state.get('foto_versao', 0)}")) is not None:
-                        raw = f_up.getvalue()
-                        hf = hashlib.sha256(raw).hexdigest()
-                        if hf != st.session_state.get("ultima_foto_hash"):
-                            st.session_state["ultima_foto_hash"] = hf
-                            try:
-                                base_bytes = preparar_imagem_base(raw)
-                                if base_bytes is None:
-                                    ext = os.path.splitext(f_up.name.lower())[1].lstrip(".")
-                                    ext = "jpg" if ext in ("jpeg", "jfif") else ext
-                                    if ext not in EXTENSOES_FOTO:
-                                        raise ValueError("Formato não suportado. Envie uma imagem JPG, PNG ou WEBP.")
-                                    remover_foto_perfil(usuario_atual)
-                                    with open(obter_arquivo_usuario(usuario_atual, f"foto_perfil.{ext}"), "wb") as f:
-                                        f.write(raw)
-                                    st.session_state.update({"foto_versao": st.session_state.get("foto_versao", 0) + 1, "msg_sucesso": "Foto atualizada!"})
-                                else:
-                                    limpar_estado_editor_foto()
-                                    st.session_state.update({"foto_rascunho": base_bytes, "editando_foto": True, "foto_versao": st.session_state.get("foto_versao", 0) + 1})
-                            except ValueError as err_foto:
-                                st.session_state.update({"foto_versao": st.session_state.get("foto_versao", 0) + 1, "msg_foto_erro": str(err_foto)})
-                            st.rerun()
+                    f_up = st.file_uploader("Foto", type=None, label_visibility="collapsed", key=f"up_foto_{st.session_state.get('foto_versao', 0)}")
+                    _processar_upload_foto_perfil(f_up, usuario_atual)
             with c_inf:
-                st.markdown(f'<div class="listai-profile-info"><h3>{html.escape(nome_usuario)}</h3><span>{html.escape(sub_p)}</span><span class="listai-foto-dica">👆 Toque na foto para trocar</span></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="listai-profile-info"><h3>{html.escape(nome_usuario)}</h3><span>{html.escape(sub_p)}</span><span class="listai-foto-dica">📷 Toque na foto ou use o botão abaixo</span></div>', unsafe_allow_html=True)
                 if carregar_foto_perfil_base64(usuario_atual) is not None and not st.session_state.get("editando_foto"):
                     with st.container(key="foto_btns_row"):
                         b_aj, b_rm = st.columns(2)
@@ -1681,12 +1689,23 @@ def pagina_perfil(ctx):
                                         st.rerun()
                                 except ValueError:
                                     pass
-                            st.warning("Para ajustar, envie a foto novamente tocando no círculo.")
+                            st.warning("Para ajustar, envie a foto novamente abaixo.")
                         if b_rm.button("🗑️ Remover", key="btn_remover_foto", use_container_width=True):
                             remover_foto_perfil(usuario_atual)
                             st.session_state.pop("ultima_foto_hash", None)
                             st.session_state.update({"foto_versao": st.session_state.get("foto_versao", 0) + 1, "msg_sucesso": "Foto removida."})
                             st.rerun()
+
+        if not st.session_state.get("editando_foto"):
+            with st.expander("📷 Escolher / Enviar foto da galeria", expanded=False):
+                st.caption("Selecione uma foto do celular (JPG, PNG, WEBP ou HEIC):")
+                f_up_vis = st.file_uploader(
+                    "Escolher imagem",
+                    type=None,
+                    label_visibility="collapsed",
+                    key=f"up_foto_vis_{st.session_state.get('foto_versao', 0)}",
+                )
+                _processar_upload_foto_perfil(f_up_vis, usuario_atual)
 
         if st.session_state.get("editando_foto") and (rascunho := st.session_state.get("foto_rascunho")):
             renderizar_editor_foto_perfil(usuario_atual, rascunho)

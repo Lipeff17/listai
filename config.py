@@ -501,7 +501,7 @@ TRADUCAO_LOJA = {
 RAIO_OPCOES = [1, 3, 5, 10, 15]
 RAIO_LABELS = {1: "1 km · A pé", 3: "3 km · Bairro", 5: "5 km · Região", 10: "10 km · Cidade", 15: "15 km · Amplo"}
 EXTENSOES_FOTO = ("jpg", "png", "webp")
-MAX_FOTO_BYTES = 8 * 1024 * 1024
+MAX_FOTO_BYTES = 25 * 1024 * 1024
 CHAVES_EDITOR_FOTO = ("foto_rascunho", "editando_foto", "foto_ed_modo", "foto_ed_zoom", "foto_ed_px", "foto_ed_py", "foto_ed_rot")
 ALFABETO_CASA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -741,10 +741,10 @@ def limpar_estado_usuario(incluir_auth=False):
 
 def preparar_imagem_base(raw_bytes, max_lado=640, quality=86, melhorar_contraste=False):
     if len(raw_bytes) > MAX_FOTO_BYTES:
-        raise ValueError("Imagem muito grande (máximo 8 MB).")
+        raise ValueError("Imagem muito grande (máximo 25 MB).")
     try:
         from PIL import Image, ImageFile, ImageOps
-        Image.MAX_IMAGE_PIXELS = 25_000_000
+        Image.MAX_IMAGE_PIXELS = 120_000_000
         ImageFile.LOAD_TRUNCATED_IMAGES = True
         try:
             import pillow_heif
