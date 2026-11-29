@@ -444,9 +444,8 @@ TERMOS_USO_PADRAO = """**Termos de Uso e Política de Privacidade — Listaí**
 1. **Finalidade do Aplicativo:** O Listaí é uma ferramenta colaborativa para organizar listas de compras, acompanhar gastos pessoais e comparar preços informados por usuários em supermercados da sua região.
 2. **Preços Colaborativos:** Os valores exibidos no banco de preços e no ranking de mercados são informados pela comunidade e podem sofrer alterações nas lojas sem aviso prévio.
 3. **Versão Beta e Planos Futuros:** O uso atual está liberado gratuitamente durante o período Beta. Novos recursos ou planos mensais poderão ser implementados após os primeiros meses, sempre com aviso prévio aos usuários.
-4. **Privacidade e Dados (LGPD):** Seus dados de cadastro (nome, e-mail/WhatsApp opcionais), compras e localização aproximada (GPS quando autorizado) são usados exclusivamente para o funcionamento do app e não são vendidos a terceiros.
-5. **Exclusão:** Você pode limpar suas compras, remover sua foto ou solicitar a exclusão da sua conta a qualquer momento."""
-
+4. **Privacidade e Dados (LGPD):** Seus dados de cadastro (usuário, nome, e-mail/WhatsApp opcionais), compras, listas, favoritos, foto de perfil e localização aproximada (GPS quando autorizado) são usados exclusivamente para o funcionamento do app e não são vendidos a terceiros.
+5. **Exclusão de Conta e Retenção de Dados:** Você pode excluir sua conta e todos os seus dados pessoais a qualquer momento no aplicativo em **👤 Perfil → 🗑️ Excluir minha conta e dados**, ou pela página pública da web (**?excluir_conta=1**). A exclusão é **imediata e permanente** para dados de cadastro, perfil, foto, histórico de compras, lista pessoal, favoritos, orçamento e GPS. Preços públicos já compartilhados no Banco de Preços da Comunidade permanecem apenas de forma agregada/anônima sem vínculo com sua conta."""
 
 def carregar_texto_termos():
     pasta = "TERMOS"

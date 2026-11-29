@@ -80,6 +80,7 @@ from dados import (
     definir_grupo_lista,
     detectar_alertas_oferta,
     excluir_compras_usuario,
+    excluir_conta_usuario,
     gerar_codigo_familia,
     gerar_hash_senha,
     limpar_comunidade,
@@ -312,7 +313,101 @@ def exibir_tela_login():
 
         renderizar_tutorial_app()
         renderizar_termos_app()
+        with st.container(key="kpi_2cols_login_links"):
+            c_priv, c_excl = st.columns(2)
+            if c_priv.button("📜 Privacidade", use_container_width=True, key="btn_login_priv"):
+                st.query_params["privacidade"] = "1"
+                st.rerun()
+            if c_excl.button("🗑️ Excluir conta", use_container_width=True, key="btn_login_excl"):
+                st.query_params["excluir_conta"] = "1"
+                st.rerun()
 
+
+def exibir_paginas_publicas_loja():
+    qp = st.query_params
+    eh_priv = "privacidade" in qp or "termos" in qp or qp.get("page") == "privacidade"
+    eh_excl = "excluir_conta" in qp or qp.get("page") == "excluir_conta"
+    if not eh_priv and not eh_excl:
+        return
+
+    _, col_c, _ = st.columns([1, 1.8, 1])
+    with col_c:
+        st.markdown(
+            f'<div class="listai-header"><div class="listai-header-top"><div class="listai-brand">{LOGO_SVG}<h1>Listaí</h1></div>'
+            '<span class="listai-pill">PRIVACIDADE E DADOS</span></div><p>Transparência e controle sobre sua conta no aplicativo Listaí.</p></div>',
+            unsafe_allow_html=True,
+        )
+        with st.container(border=True):
+            if eh_priv:
+                st.subheader("📜 Política de Privacidade e Termos de Uso — Listaí")
+                st.markdown(carregar_texto_termos())
+                st.divider()
+                if st.button("🗑️ Ir para Exclusão de Conta e Dados", use_container_width=True):
+                    st.query_params.clear()
+                    st.query_params["excluir_conta"] = "1"
+                    st.rerun()
+            else:
+                st.subheader("🗑️ Exclusão de Conta e Dados — Listaí")
+                st.markdown(
+                    """
+**Aplicativo:** Listaí — Preços e Compras  
+
+**Como excluir sua conta e seus dados:**
+1. **Pelo aplicativo:** acesse sua conta, toque em **👤 Perfil** (canto superior direito), abra **🗑️ Excluir minha conta e dados**, digite sua senha e confirme.
+2. **Por esta página da Web (mesmo sem o app instalado):** preencha seu usuário e senha abaixo e confirme a exclusão definitiva.
+
+**Quais dados são excluídos e prazo:**
+* **Excluídos imediata e permanentemente:** conta de acesso (usuário e senha), dados de perfil (nome, e-mail, WhatsApp, cidade, foto de perfil e lembrete/pergunta de segurança), histórico de compras, lista pessoal, favoritos, orçamento mensal e coordenadas de localização GPS.
+* **Prazo de retenção:** **0 dias (exclusão imediata)** — nenhum dado pessoal identificável é mantido após a confirmação.
+* **Dados mantidos sem vínculo pessoal:** preços já compartilhados voluntariamente no Banco de Preços da Comunidade permanecem apenas de forma anônima/agregada, e listas compartilhadas de família (`CASA-XXXXXX`) permanecem acessíveis somente para os demais membros ativos.
+                    """.strip()
+                )
+                st.divider()
+                st.warning("A exclusão abaixo é **definitiva** e não pode ser desfeita.")
+                with st.form("form_excluir_conta_web", border=False):
+                    u_del = st.text_input("Usuário", placeholder="Seu usuário")
+                    s_del = st.text_input("Senha", type="password", placeholder="Sua senha")
+                    ok_del = st.checkbox("Confirmo que desejo excluir permanentemente minha conta no Listaí e todos os meus dados pessoais", value=False)
+                    if st.form_submit_button("🗑️ Excluir conta permanentemente", type="primary", use_container_width=True):
+                        u_limpo = u_del.strip().lower()
+                        if not ok_del:
+                            st.warning("Marque a caixa de confirmação acima.")
+                        elif not u_limpo or not s_del:
+                            st.warning("Informe seu usuário e senha.")
+                        else:
+                            try:
+                                reg = buscar_usuario_unico(u_limpo, colunas="usuario,senha_hash")
+                                if reg is None or not verificar_senha(s_del, reg.get("hash", "")):
+                                    st.error("Usuário ou senha incorretos.")
+                                else:
+                                    excluir_conta_usuario(u_limpo)
+                                    if st.session_state.get("usuario_logado") == u_limpo:
+                                        limpar_estado_usuario(incluir_auth=True)
+                                    st.success(f"A conta **@{html.escape(u_limpo)}** e todos os seus dados foram excluídos permanentemente.")
+                            except Exception as err_del:
+                                st.error(f"⚠️ {err_del}")
+
+                with st.container(key="kpi_2cols_excl_links"):
+                    b_rec, b_prv = st.columns(2)
+                    if b_rec.button("🔑 Esqueci minha senha", use_container_width=True):
+                        st.query_params.clear()
+                        st.session_state["modo_login"] = "recuperar"
+                        st.rerun()
+                    if b_prv.button("📜 Ver Privacidade", use_container_width=True):
+                        st.query_params.clear()
+                        st.query_params["privacidade"] = "1"
+                        st.rerun()
+
+                if email_sup := ler_segredo("SUPORTE_EMAIL"):
+                    st.caption(f"Precisa de ajuda para excluir sua conta? Contato: **{email_sup}**")
+
+        if st.button("← Voltar para o Listaí", use_container_width=True):
+            st.query_params.clear()
+            st.rerun()
+    st.stop()
+
+
+exibir_paginas_publicas_loja()
 
 if not st.session_state.get("autenticado", False):
     exibir_tela_login()
@@ -1645,6 +1740,27 @@ def pagina_perfil(ctx):
                         atualizar_campos_perfil(usuario_atual, senha_hash=gerar_hash_senha(s_nv))
                         st.session_state["msg_sucesso"] = "Senha atualizada!"
                         st.rerun()
+
+        with st.expander("🗑️ Excluir minha conta e dados", expanded=False):
+            st.warning(
+                "Esta ação é **permanente**. Todos os seus dados de perfil, compras, lista pessoal, foto e localização GPS serão apagados e não poderão ser recuperados."
+            )
+            with st.form("form_excluir_conta_perfil", border=False):
+                senha_del = st.text_input("Digite sua senha atual para confirmar", type="password", placeholder="Sua senha")
+                conf_del = st.checkbox("Sim, quero excluir minha conta permanentemente", value=False)
+                if st.form_submit_button("🗑️ Excluir conta definitivamente", type="primary", use_container_width=True):
+                    if not conf_del:
+                        st.warning("Marque a caixa de confirmação acima.")
+                    elif not verificar_senha(senha_del, reg_u.get("hash", "")):
+                        st.error("Senha incorreta.")
+                    else:
+                        try:
+                            excluir_conta_usuario(usuario_atual)
+                            limpar_estado_usuario(incluir_auth=True)
+                            st.session_state["msg_login_ok"] = "Sua conta e todos os seus dados foram excluídos permanentemente."
+                            st.rerun()
+                        except Exception as err_del:
+                            st.error(f"⚠️ Não foi possível excluir a conta: {err_del}")
 
     with c_dir:
         renderizar_painel_limite_mensal(usuario_atual, "perfil", expandir_config=True)

@@ -1,5 +1,4 @@
 import base64
-from datetime import date
 import hashlib
 import json
 import math
@@ -8,6 +7,8 @@ import random
 import re
 import secrets
 import uuid
+import shutil
+from datetime import date
 
 import pandas as pd
 import streamlit as st
@@ -161,7 +162,36 @@ def listar_usuarios_admin():
         return [{"Usuário": r["usuario"], "Nome": r.get("nome") or r["usuario"], "E-mail": r.get("email") or "-", "Cidade": r.get("cidade") or "-"} for r in rows]
     u_dict = _carregar_usuarios_local()
     return [{"Usuário": k, "Nome": v.get("nome", k) if isinstance(v, dict) else k, "E-mail": v.get("email", "-") if isinstance(v, dict) else "-", "Cidade": v.get("cidade", "-") if isinstance(v, dict) else "-"} for k, v in sorted(u_dict.items())]
+def excluir_conta_usuario(usuario):
+    u = str(usuario or "").strip().lower()
+    if not u:
+        return
+    excluir_compras_usuario(u, tudo=True)
+    remover_pre_lista(u, tudo=True)
+    remover_foto_perfil(u)
 
+    try:
+        pasta_u = os.path.dirname(obter_arquivo_usuario(u, "_tmp"))
+        if os.path.isdir(pasta_u):
+            shutil.rmtree(pasta_u, ignore_errors=True)
+    except Exception:
+        pass
+
+    if supabase_ativo():
+        sb_req("DELETE", "usuarios", params={"usuario": f"eq.{u}"})
+    else:
+        u_dict = _carregar_usuarios_local().copy()
+        if u in u_dict:
+            u_dict.pop(u, None)
+            salvar_json(ARQUIVO_USUARIOS, u_dict)
+
+    for k in (
+        "_ss_perfil", "_ss_perfil_owner", "_ss_favoritos",
+        "_ss_foto_b64", "_ss_foto_owner",
+        "_ss_compras_df", "_ss_compras_proc", "_ss_compras_owner",
+        "_ss_pre_lista_df", "_ss_pre_lista_owner",
+    ):
+        st.session_state.pop(k, None)
 
 # --- Favoritos (v2.0) ---
 def carregar_favoritos(usuario):
