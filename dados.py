@@ -6,8 +6,8 @@ import os
 import random
 import re
 import secrets
-import uuid
 import shutil
+import uuid
 from datetime import date
 
 import pandas as pd
@@ -162,6 +162,8 @@ def listar_usuarios_admin():
         return [{"Usuário": r["usuario"], "Nome": r.get("nome") or r["usuario"], "E-mail": r.get("email") or "-", "Cidade": r.get("cidade") or "-"} for r in rows]
     u_dict = _carregar_usuarios_local()
     return [{"Usuário": k, "Nome": v.get("nome", k) if isinstance(v, dict) else k, "E-mail": v.get("email", "-") if isinstance(v, dict) else "-", "Cidade": v.get("cidade", "-") if isinstance(v, dict) else "-"} for k, v in sorted(u_dict.items())]
+
+
 def excluir_conta_usuario(usuario):
     u = str(usuario or "").strip().lower()
     if not u:
@@ -192,6 +194,7 @@ def excluir_conta_usuario(usuario):
         "_ss_pre_lista_df", "_ss_pre_lista_owner",
     ):
         st.session_state.pop(k, None)
+
 
 # --- Favoritos (v2.0) ---
 def carregar_favoritos(usuario):
@@ -1110,7 +1113,6 @@ def calcular_cesta_dividida(df_pend, df_com, regiao_alvo="", res_comp=None):
     if vencedor["qtd_enc"] < 2:
         return None
 
-    # Mapeia preços por mercado para os itens que o vencedor cobre
     itens_v = {it["item"]: it["subtotal"] for it in vencedor["itens"]}
     por_merc = {r["mercado"]: {it["item"]: it for it in r["itens"]} for r in res_comp}
     nomes_m = list(por_merc.keys())
