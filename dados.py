@@ -105,6 +105,55 @@ def buscar_usuario_unico(usuario, colunas="*"):
     return (dict(reg) if isinstance(reg, dict) else {"tipo": "senha", "hash": reg, "nome": u}) if reg is not None else None
 
 
+def usuario_ja_existe(usuario):
+    u = str(usuario or "").strip().lower()
+    if not u:
+        return False
+    if supabase_ativo():
+        u_esc = u.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = sb_req("GET", "usuarios", params={"usuario": f"ilike.{u_esc}", "select": "usuario", "limit": "1"}) or []
+        return len(rows) > 0
+    return any(str(k).strip().lower() == u for k in _carregar_usuarios_local().keys())
+
+
+def criar_novo_usuario(usuario, reg):
+    u = str(usuario or "").strip().lower()
+    if not u:
+        raise ValueError("Informe um usuário válido.")
+    if usuario_ja_existe(u):
+        raise ValueError(f"O usuário @{u} já existe. Escolha outro.")
+
+    if supabase_ativo():
+        payload = {
+            "usuario": u,
+            "senha_hash": reg.get("hash", ""),
+            "nome": reg.get("nome", u),
+            "email": reg.get("email", ""),
+            "telefone": reg.get("telefone", ""),
+            "cidade": reg.get("cidade", ""),
+            "lembrete": reg.get("lembrete", ""),
+            "pergunta_seg": reg.get("pergunta_seg", ""),
+            "resposta_seg_hash": reg.get("resposta_seg_hash", ""),
+        }
+        try:
+            sb_req("POST", "usuarios", json_data=payload)
+        except RuntimeError as err:
+            msg = str(err)
+            if "409" in msg or "23505" in msg or "duplicate" in msg.lower():
+                raise ValueError(f"O usuário @{u} já existe. Escolha outro.")
+            raise
+    else:
+        u_dict = _carregar_usuarios_local().copy()
+        if any(str(k).strip().lower() == u for k in u_dict):
+            raise ValueError(f"O usuário @{u} já existe. Escolha outro.")
+        u_dict[u] = reg
+        salvar_json(ARQUIVO_USUARIOS, u_dict)
+
+    if st.session_state.get("usuario_logado") == u:
+        st.session_state["_ss_perfil"] = dict(reg)
+        st.session_state["_ss_perfil_owner"] = u
+
+
 def obter_perfil_atual(usuario):
     if st.session_state.get("_ss_perfil_owner") == usuario and isinstance(st.session_state.get("_ss_perfil"), dict):
         return st.session_state["_ss_perfil"]

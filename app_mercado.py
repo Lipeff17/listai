@@ -77,6 +77,7 @@ from dados import (
     comparar_lista_nos_mercados,
     consultar_overpass_mercados,
     copiar_itens_para_familia,
+    criar_novo_usuario,
     definir_grupo_lista,
     detectar_alertas_oferta,
     excluir_compras_usuario,
@@ -107,6 +108,7 @@ from dados import (
     salvar_preferencias_gps,
     salvar_usuario_unico,
     selecionar_anuncio_inteligente,
+    usuario_ja_existe,
     validar_codigo_familia,
     verificar_senha,
 )
@@ -234,8 +236,8 @@ def exibir_tela_login():
                                     verif_in = st.text_input(f"Confirme o WhatsApp ({mascarar_telefone(reg['telefone'])})")
 
                                 ns1, ns2 = st.columns(2)
-                                nova_s = ns1.text_input("Nova senha *", type="password", placeholder="Mín. 4 caracteres")
-                                conf_s = ns2.text_input("Confirmar senha *", type="password")
+                                nova_s = ns1.text_input("Nova senha *", type="password", placeholder="Mín. 8 caracteres")
+                                conf_s = ns2.text_input("Confirmar senha *", type="password", placeholder="Repita a senha")
                                 if st.form_submit_button("✅ Salvar nova senha", type="primary", use_container_width=True):
                                     ok_v = (
                                         verificar_senha(normalizar_texto(verif_in), reg["resposta_seg_hash"]) if metodo == "Pergunta secreta"
@@ -244,8 +246,8 @@ def exibir_tela_login():
                                     )
                                     if not ok_v:
                                         st.error("Os dados de confirmação não conferem.")
-                                    elif len(nova_s) < 4:
-                                        st.warning("Mínimo 4 caracteres.")
+                                    elif len(nova_s) < 8:
+                                        st.warning("A nova senha deve ter no mínimo 8 caracteres.")
                                     elif nova_s != conf_s:
                                         st.error("As senhas não coincidem.")
                                     else:
@@ -273,7 +275,7 @@ def exibir_tela_login():
                     cid_p = st.text_input("Cidade / Bairro (opcional)", placeholder="Ex: Campinas - Centro")
                     a1, a2 = st.columns(2)
                     novo_u = a1.text_input("Usuário *", placeholder="Ex: maria")
-                    nova_s = a2.text_input("Senha *", type="password", placeholder="Mín. 4 caracteres")
+                    nova_s = a2.text_input("Senha *", type="password", placeholder="Mín. 8 caracteres")
                     st.caption("💡 **Para lembrar ou recuperar sua senha caso esqueça:**")
                     lemb_p = st.text_input("Lembrete / dica da senha (opcional)", placeholder="Ex: Nome do pet + ano")
                     s1, s2 = st.columns(2)
@@ -290,20 +292,22 @@ def exibir_tela_login():
                             st.warning("Digite seu nome completo.")
                         elif len(nl) < 2 or nl != novo_u.strip().lower():
                             st.warning("Usuário deve ter pelo menos 2 caracteres (letras, números, . _ -).")
-                        elif len(nova_s) < 4:
-                            st.warning("Senha deve ter pelo menos 4 caracteres.")
+                        elif len(nova_s) < 8:
+                            st.warning("A senha deve ter pelo menos 8 caracteres.")
                         else:
                             try:
-                                if buscar_usuario_unico(nl, colunas="usuario") is not None:
-                                    st.error("Esse usuário já existe. Escolha outro.")
+                                if usuario_ja_existe(nl):
+                                    st.error(f"O usuário **@{html.escape(nl)}** já existe. Escolha outro nome de usuário.")
                                 else:
                                     novo_reg = {"tipo": "senha", "hash": gerar_hash_senha(nova_s), "nome": nome_ok, "email": email_p.strip(), "telefone": tel_p.strip(), "cidade": cid_p.strip(), "lembrete": lemb_p.strip(), "criado_em": date.today().isoformat()}
                                     if resp_p.strip():
                                         novo_reg.update({"pergunta_seg": perg_p, "resposta_seg_hash": gerar_hash_senha(normalizar_texto(resp_p))})
-                                    salvar_usuario_unico(nl, novo_reg)
+                                    criar_novo_usuario(nl, novo_reg)
                                     st.session_state.update({"autenticado": True, "usuario_logado": nl, "nome_usuario": nome_ok, "msg_sucesso": f"Conta criada! Bem-vindo(a), **{nome_ok}**."})
                                     st.session_state.pop("modo_login", None)
                                     st.rerun()
+                            except ValueError as err_dup:
+                                st.error(f"❌ {err_dup}")
                             except Exception as erro_sb:
                                 st.error(f"⚠️ {erro_sb}")
                 st.divider()
@@ -1727,13 +1731,13 @@ def pagina_perfil(ctx):
         with st.expander("🔒 Alterar Senha"):
             with st.form("form_trocar_senha", clear_on_submit=True, border=False):
                 s_at = st.text_input("Senha atual", type="password")
-                s_nv = st.text_input("Nova senha", type="password")
-                s_cf = st.text_input("Confirmar senha", type="password")
+                s_nv = st.text_input("Nova senha", type="password", placeholder="Mín. 8 caracteres")
+                s_cf = st.text_input("Confirmar senha", type="password", placeholder="Repita a nova senha")
                 if st.form_submit_button("Atualizar senha", use_container_width=True):
                     if not verificar_senha(s_at, reg_u.get("hash", "")):
                         st.error("Senha atual incorreta.")
-                    elif len(s_nv) < 4:
-                        st.warning("Mínimo 4 caracteres.")
+                    elif len(s_nv) < 8:
+                        st.warning("A nova senha deve ter no mínimo 8 caracteres.")
                     elif s_nv != s_cf:
                         st.error("As senhas não coincidem.")
                     else:
@@ -1841,10 +1845,10 @@ def pagina_perfil(ctx):
             if lista_adm:
                 with st.form("form_admin_reset_senha", border=False):
                     adm_u = st.selectbox("Redefinir senha do usuário", [u["Usuário"] for u in lista_adm])
-                    adm_s = st.text_input("Nova senha provisória", type="password")
+                    adm_s = st.text_input("Nova senha provisória", type="password", placeholder="Mín. 8 caracteres")
                     if st.form_submit_button("Redefinir senha", use_container_width=True):
-                        if len(adm_s) < 4:
-                            st.warning("Mínimo 4 caracteres.")
+                        if len(adm_s) < 8:
+                            st.warning("A senha deve ter no mínimo 8 caracteres.")
                         else:
                             atualizar_campos_perfil(adm_u, senha_hash=gerar_hash_senha(adm_s))
                             st.session_state["msg_sucesso"] = f"Senha de **@{adm_u}** redefinida!"
