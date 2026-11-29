@@ -121,6 +121,130 @@ from ia_leitor import (
 st.markdown(ESTILO_CSS, unsafe_allow_html=True)
 _st_fragment = getattr(st, "fragment", lambda f: f)
 
+_GPS_HTML = """
+<div class="listai-gps-box">
+  <button id="gps-btn" class="listai-gps-btn" type="button">📍 Ativar minha localização (GPS)</button>
+  <div id="gps-msg" class="listai-gps-msg">Toque acima para encontrar os mercados perto de você.</div>
+</div>
+"""
+
+_GPS_CSS = """
+.listai-gps-box {
+    width: 100%;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+.listai-gps-btn {
+    width: 100%;
+    background: linear-gradient(125deg, #D91E2A 0%, #5E2B7A 52%, #0B4EA2 100%);
+    color: #FFFFFF;
+    border: none;
+    border-radius: 13px;
+    padding: 11px 16px;
+    font-size: 14px;
+    font-weight: 800;
+    cursor: pointer;
+    box-shadow: 0 6px 16px rgba(11, 78, 162, 0.20), 0 3px 8px rgba(217, 30, 42, 0.16);
+    transition: transform 0.12s ease, opacity 0.15s ease;
+}
+.listai-gps-btn:active { transform: scale(0.98); }
+.listai-gps-btn:disabled { opacity: 0.72; cursor: wait; }
+.listai-gps-msg {
+    margin-top: 6px;
+    font-size: 12.5px;
+    color: #475569;
+    line-height: 1.35;
+}
+"""
+
+_GPS_JS = r"""
+export default function (component) {
+  const { parentElement, setTriggerValue } = component;
+  const btn = parentElement.querySelector("#gps-btn");
+  const msg = parentElement.querySelector("#gps-msg");
+  if (!btn) return;
+
+  function enviarPos(pos) {
+    btn.disabled = false;
+    btn.textContent = "📍 Localização obtida!";
+    if (msg) msg.textContent = "Buscando supermercados próximos...";
+    setTriggerValue("coords", {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+      ts: Date.now(),
+    });
+  }
+
+  function tratarErro(err) {
+    btn.disabled = false;
+    btn.textContent = "📍 Ativar minha localização (GPS)";
+    if (!msg) return;
+    if (err && err.code === 1) {
+      msg.textContent = "⚠️ Permissão negada. Libere a localização para o Listaí nas configurações do celular.";
+    } else {
+      msg.textContent = "⚠️ Não foi possível obter o GPS. Verifique se a Localização do celular está ligada.";
+    }
+  }
+
+  btn.onclick = () => {
+    if (!navigator.geolocation) {
+      if (msg) msg.textContent = "⚠️ GPS não suportado neste aparelho.";
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "📡 Localizando seu GPS...";
+    if (msg) msg.textContent = "Aguarde alguns segundos...";
+
+    navigator.geolocation.getCurrentPosition(
+      enviarPos,
+      (err) => {
+        if (err && err.code === 3) {
+          navigator.geolocation.getCurrentPosition(
+            enviarPos,
+            tratarErro,
+            { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
+          );
+        } else {
+          tratarErro(err);
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  };
+}
+"""
+
+_BOTAO_GPS_V2 = (
+    st.components.v2.component(
+        "listai_botao_gps",
+        html=_GPS_HTML,
+        css=_GPS_CSS,
+        js=_GPS_JS,
+    )
+    if hasattr(getattr(st, "components", None), "v2")
+    else None
+)
+
+
+def renderizar_botao_gps(usuario_atual, key_prefix="mkt"):
+    if _BOTAO_GPS_V2 is not None:
+        res_gps = _BOTAO_GPS_V2(
+            key=f"btn_gps_v2_{key_prefix}",
+            on_coords_change=lambda: None,
+        )
+        if coords := getattr(res_gps, "coords", None):
+            ts = coords.get("ts")
+            if ts and ts != st.session_state.get(f"_gps_v2_ts_{key_prefix}"):
+                st.session_state[f"_gps_v2_ts_{key_prefix}"] = ts
+                st.session_state.pop("gps_ultima_leitura", None)
+                processar_leitura_gps(
+                    {"latitude": coords.get("latitude"), "longitude": coords.get("longitude")},
+                    usuario_atual,
+                )
+    elif streamlit_geolocation:
+        processar_leitura_gps(streamlit_geolocation(), usuario_atual)
+    else:
+        st.warning("Localização indisponível neste navegador.")
+
 
 # --- Tutorial, Termos & Tela de Login ---
 def renderizar_tutorial_app(expandido=False):
@@ -1544,28 +1668,19 @@ def pagina_mercados(ctx):
         st.caption(f"Buscando estabelecimentos em até **{raio} km** de distância.")
 
         with st.expander("📍 Ativar ou atualizar GPS", expanded=not bool(gps_coords)):
-            if streamlit_geolocation:
-                c_geo, c_ref = st.columns([1.2, 2], vertical_alignment="center")
-                with c_geo:
-                    st.caption("Toque para localizar:")
-                    processar_leitura_gps(streamlit_geolocation(), usuario_atual)
-                with c_ref:
-                    if gps_coords:
-                        if st.button(f"🔄 Atualizar em {raio} km ({gps_regiao})", type="primary", use_container_width=True):
-                            with st.spinner(f"Buscando mercados em até {raio} km..."):
-                                try:
-                                    nova = consultar_overpass_mercados(gps_coords[0], gps_coords[1], raio * 1000)
-                                    if nova:
-                                        registrar_varios_mercados(gps_regiao, [m["Supermercado"] for m in nova])
-                                    salvar_preferencias_gps(gps_coords[0], gps_coords[1], gps_regiao, usuario_atual)
-                                    st.session_state.update({"gps_detalhes": nova, "gps_mercados": resumir_mercados(nova), "gps_raio_atual": raio, "mkt_limite_exib": 15})
-                                    st.rerun()
-                                except Exception as e:
-                                    st.warning(f"⚠️ {e}")
-                    else:
-                        st.info("Toque no ícone ao lado para descobrir os mercados perto de você.")
-            else:
-                st.warning("Pacote `streamlit-geolocation` não instalado.")
+            renderizar_botao_gps(usuario_atual, key_prefix="mkt")
+            if gps_coords:
+                if st.button(f"🔄 Atualizar em {raio} km ({gps_regiao})", type="secondary", use_container_width=True):
+                    with st.spinner(f"Buscando mercados em até {raio} km..."):
+                        try:
+                            nova = consultar_overpass_mercados(gps_coords[0], gps_coords[1], raio * 1000)
+                            if nova:
+                                registrar_varios_mercados(gps_regiao, [m["Supermercado"] for m in nova])
+                            salvar_preferencias_gps(gps_coords[0], gps_coords[1], gps_regiao, usuario_atual)
+                            st.session_state.update({"gps_detalhes": nova, "gps_mercados": resumir_mercados(nova), "gps_raio_atual": raio, "mkt_limite_exib": 15})
+                            st.rerun()
+                        except Exception as e:
+                            st.warning(f"⚠️ {e}")
 
         with st.expander("🔎 Buscar Cidade / Bairro / CEP"):
             c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
@@ -1795,10 +1910,7 @@ def pagina_perfil(ctx):
                 else:
                     st.info(f"📌 Região: **{gps_regiao}**")
             with st.expander("📡 Atualizar localização GPS", expanded=not bool(gps_coords)):
-                if streamlit_geolocation:
-                    processar_leitura_gps(streamlit_geolocation(), usuario_atual)
-                else:
-                    st.warning("Pacote `streamlit-geolocation` não instalado.")
+                renderizar_botao_gps(usuario_atual, key_prefix="perfil")
 
         with st.expander("⚙️ Inteligência Artificial (API Gemini)", expanded=not bool(api_key)):
             if api_key and origem_api == "secrets":
