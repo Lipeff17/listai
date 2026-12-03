@@ -130,6 +130,219 @@ def reconhecer_produto_por_voz(audio_bytes, api_key, mime_type="audio/wav"):
     }
 
 
+# --- Gravador de Voz v2 (sem erro cortado em Android WebView/Celular) ---
+_VOZ_HTML = """
+<div class="voz-box">
+  <button id="voz-btn" class="voz-btn" type="button">🎤 Falar produto (ex: 2 arroz por 24,90)</button>
+  <div id="voz-msg" class="voz-msg" style="display:none;"></div>
+</div>
+"""
+
+_VOZ_CSS = """
+.voz-box {
+    width: 100%;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+.voz-btn {
+    width: 100%;
+    background: linear-gradient(135deg, #FEF2F2 0%, #EFF6FF 100%);
+    color: #0F172A;
+    border: 1.5px solid #CBD5E1;
+    border-radius: 13px;
+    padding: 10px 14px;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.voz-btn:active { transform: scale(0.98); }
+.voz-btn.gravando {
+    background: linear-gradient(125deg, #D91E2A 0%, #B91C1C 100%);
+    color: #FFFFFF;
+    border-color: #991B1B;
+}
+.voz-msg {
+    margin-top: 6px;
+    font-size: 12.5px;
+    line-height: 1.35;
+    color: #991B1B;
+    background: #FEF2F2;
+    border: 1px solid #FECACA;
+    border-radius: 10px;
+    padding: 7px 10px;
+}
+"""
+
+_VOZ_JS = r"""
+export default function (component) {
+  const { parentElement, setTriggerValue } = component;
+  const btn = parentElement.querySelector("#voz-btn");
+  const msg = parentElement.querySelector("#voz-msg");
+  if (!btn) return;
+
+  let recorder = null;
+  let stream = null;
+  let chunks = [];
+  let timer = null;
+  let secs = 0;
+  let recording = false;
+
+  function showMsg(texto) {
+    if (!msg) return;
+    if (!texto) {
+      msg.style.display = "none";
+      msg.textContent = "";
+    } else {
+      msg.style.display = "block";
+      msg.textContent = texto;
+    }
+  }
+
+  function cleanup() {
+    recording = false;
+    if (timer) { clearInterval(timer); timer = null; }
+    if (stream) {
+      stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      stream = null;
+    }
+    btn.classList.remove("gravando");
+    btn.textContent = "🎤 Falar produto (ex: 2 arroz por 24,90)";
+  }
+
+  function pickMime() {
+    if (typeof MediaRecorder === "undefined") return "";
+    const candidatos = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg"];
+    for (const c of candidatos) {
+      try {
+        if (MediaRecorder.isTypeSupported(c)) return c;
+      } catch (_) {}
+    }
+    return "";
+  }
+
+  btn.onclick = async () => {
+    if (recording && recorder) {
+      try { recorder.stop(); } catch (_) { cleanup(); }
+      return;
+    }
+    showMsg("");
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      showMsg("⚠️ Gravação por voz indisponível neste navegador/app. Você pode digitar ou usar o Leitor Pix.");
+      return;
+    }
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = pickMime();
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      chunks = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onerror = () => {
+        cleanup();
+        showMsg("⚠️ Não foi possível gravar áudio neste aparelho.");
+      };
+
+      recorder.onstop = () => {
+        const tipoFinal = (recorder && recorder.mimeType) || mime || "audio/webm";
+        const blob = new Blob(chunks, { type: tipoFinal });
+        cleanup();
+        if (blob.size < 400) {
+          showMsg("⚠️ Áudio muito curto. Toque, fale o produto e toque novamente para parar.");
+          return;
+        }
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          setTriggerValue("recorded", {
+            audio_b64: reader.result,
+            mime_type: tipoFinal,
+            ts: Date.now(),
+          });
+        };
+        reader.readAsDataURL(blob);
+      };
+
+      recording = true;
+      secs = 0;
+      btn.classList.add("gravando");
+      btn.textContent = "⏹️ Gravando 00:00 — toque para parar";
+      timer = setInterval(() => {
+        secs += 1;
+        const sTxt = String(secs).padStart(2, "0");
+        btn.textContent = `⏹️ Gravando 00:${sTxt} — toque para parar`;
+        if (secs >= 15 && recorder && recorder.state === "recording") {
+          recorder.stop();
+        }
+      }, 1000);
+
+      recorder.start(250);
+    } catch (err) {
+      cleanup();
+      if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+        showMsg("⚠️ Microfone sem permissão. Libere o acesso ao Microfone nas configurações do celular/app.");
+      } else if (err && err.name === "NotFoundError") {
+        showMsg("⚠️ Nenhum microfone encontrado neste aparelho.");
+      } else {
+        showMsg("⚠️ Não foi possível abrir o microfone agora. Digite o item ou use o Leitor Pix.");
+      }
+    }
+  };
+
+  return () => {
+    if (recorder && recorder.state === "recording") {
+      try { recorder.stop(); } catch (_) {}
+    }
+    cleanup();
+  };
+}
+"""
+
+_GRAVADOR_VOZ_V2 = (
+    st.components.v2.component(
+        "listai_gravador_voz",
+        html=_VOZ_HTML,
+        css=_VOZ_CSS,
+        js=_VOZ_JS,
+    )
+    if hasattr(getattr(st, "components", None), "v2")
+    else None
+)
+
+
+def renderizar_gravador_voz_v2(versao):
+    """Renderiza o gravador de voz seguro e retorna (audio_bytes, mime_type) ou None."""
+    if _GRAVADOR_VOZ_V2 is not None:
+        res_voz = _GRAVADOR_VOZ_V2(
+            key=f"voz_gravador_v2_{versao}",
+            on_recorded_change=lambda: None,
+        )
+        if recorded := getattr(res_voz, "recorded", None):
+            ts = recorded.get("ts")
+            if ts and ts != st.session_state.get("_voz_v2_last_ts"):
+                st.session_state["_voz_v2_last_ts"] = ts
+                data_url = str(recorded.get("audio_b64") or "")
+                mime_raw = str(recorded.get("mime_type") or "audio/webm")
+                if ";base64," in data_url:
+                    cab, b64 = data_url.split(";base64,", 1)
+                    mime_cab = cab.replace("data:", "").split(";")[0].strip()
+                    mime_ok = mime_cab or mime_raw.split(";")[0].strip() or "audio/webm"
+                    try:
+                        return base64.b64decode(b64), mime_ok
+                    except Exception:
+                        return None
+        return None
+
+    with st.container(key="acao_voz_fallback"):
+        audio = st.audio_input("🎤 Falar produto", key=f"audio_zap_{versao}")
+    if audio is not None:
+        return audio.getvalue(), getattr(audio, "type", None) or "audio/wav"
+    return None
+
+
 # --- Leitor Inteligente Estilo Pix (Código de Barras, Câmera, Galeria, QR Code e NFC-e) ---
 _SCHEMA_COMPRA = {
     "type": "OBJECT",
@@ -275,7 +488,6 @@ def _buscar_ean_web_gratuita(cod, api_key=""):
         "Accept-Language": "pt-BR,pt;q=0.9",
     }
 
-    # A) Página pública do Bluesoft Cosmos
     try:
         rc = http.get(f"https://cosmos.bluesoft.com.br/produtos/{cod}", headers=headers_web, timeout=5)
         if rc.status_code == 200:
@@ -289,7 +501,6 @@ def _buscar_ean_web_gratuita(cod, api_key=""):
     except Exception:
         pass
 
-    # B) Busca gratuita no DuckDuckGo (HTML / Lite)
     trechos = []
     for url_ddg, data_ddg in (
         ("https://html.duckduckgo.com/html/", {"q": f'"{cod}"'}),
@@ -318,7 +529,6 @@ def _buscar_ean_web_gratuita(cod, api_key=""):
     if not trechos:
         return ""
 
-    # Se tiver Gemini, limpa os títulos encontrados usando a chamada gratuita normal
     if api_key:
         try:
             resumo_busca = "\n".join(f"- {t}" for t in trechos[:6])
@@ -358,7 +568,6 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
 
     http = obter_http_session()
 
-    # 1) Cosmos Bluesoft API (lê COSMOS_TOKEN dos Secrets com segurança)
     if cosmos_token := ler_segredo("COSMOS_TOKEN"):
         cosmos_ua = ler_segredo("COSMOS_USER_AGENT") or "Cosmos-API-Request"
         try:
@@ -379,7 +588,6 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
         except Exception:
             pass
 
-    # 2) Open Food Facts e bases irmãs (100% gratuito, sem chave)
     dominios = (
         "https://br.openfoodfacts.org",
         "https://world.openfoodfacts.org",
@@ -409,7 +617,6 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
         except Exception:
             continue
 
-    # 3) UPCitemdb Trial (gratuito, sem chave)
     try:
         r_upc = http.get("https://api.upcitemdb.com/prod/trial/lookup", params={"upc": cod}, timeout=5)
         if r_upc.status_code == 200:
@@ -422,13 +629,11 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
     except Exception:
         pass
 
-    # 4) Busca web gratuita (Cosmos público + DuckDuckGo)
     if nome_web := _buscar_ean_web_gratuita(cod, api_key):
         res = {"codigo": cod, "produto": nome_web, "categoria": identificar_categoria(nome_web, api_key), "fonte": "Web"}
         cache[cod] = res
         return res
 
-    # 5) Gemini + Google Search (caso a chave Gemini seja conta paga)
     if api_key:
         try:
             from google.genai import types
@@ -462,7 +667,6 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
         except Exception:
             pass
 
-    # 6) Fallback com texto da embalagem lido na foto
     if nome_embalagem and len(nome_embalagem.strip()) >= 3:
         nome_ok = _formatar_nome_produto(nome_embalagem)
         return {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Embalagem"}

@@ -22,7 +22,7 @@ html, body, .stApp {
     overflow-x: clip !important;
     -webkit-tap-highlight-color: transparent;
 }
-.block-container { padding: 3.6rem 1rem 3.2rem 1rem !important; max-width: 1080px; animation: listaiFadeIn 0.22s ease-out; }
+.block-container { padding: 3.6rem 1rem 4rem 1rem !important; max-width: 1080px; animation: listaiFadeIn 0.22s ease-out; }
 @keyframes listaiFadeIn { from { opacity: 0.92; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 [data-testid="stHeader"] { background: rgba(246, 248, 252, 0.85) !important; backdrop-filter: blur(10px); }
 [data-stale="true"] { opacity: 0.9 !important; transition: opacity 0.14s ease !important; }
@@ -61,6 +61,14 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid
 [data-testid="stAlert"] {
     border-radius: 14px !important;
     border: 1px solid rgba(11, 78, 162, 0.14) !important;
+}
+
+/* Campo de preço limpo no celular (sem botões +/- de R$ 0,01 apertando o valor) */
+.st-key-preco_limpo [data-testid="stNumberInputContainer"] button {
+    display: none !important;
+}
+.st-key-preco_limpo [data-testid="stNumberInputContainer"] input {
+    padding-right: 0.75rem !important;
 }
 
 /* Topo Moderno com Mescla Fluida de Vermelho e Azul */
@@ -161,7 +169,7 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid
 
 /* Grids Fixos */
 [class*="st-key-kpi_2cols"] [data-testid="stHorizontalBlock"], .st-key-row_qtd_preco [data-testid="stHorizontalBlock"],
-.st-key-acao_add_voz [data-testid="stHorizontalBlock"], .st-key-add_lista_row [data-testid="stHorizontalBlock"],
+.st-key-add_lista_row [data-testid="stHorizontalBlock"],
 .st-key-lista_chk_box [data-testid="stHorizontalBlock"], [class*="st-key-compra_grp_"] [data-testid="stHorizontalBlock"],
 [class*="st-key-edit_qp_"] [data-testid="stHorizontalBlock"], [class*="st-key-edit_btns_"] [data-testid="stHorizontalBlock"],
 .st-key-foto_btns_row [data-testid="stHorizontalBlock"], .st-key-foto_pos_row [data-testid="stHorizontalBlock"],
@@ -171,30 +179,29 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid
 }
 [class*="st-key-kpi_2cols"] [data-testid="stHorizontalBlock"], [class*="st-key-edit_qp_"] [data-testid="stHorizontalBlock"],
 .st-key-foto_btns_row [data-testid="stHorizontalBlock"], .st-key-foto_pos_row [data-testid="stHorizontalBlock"] { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
-.st-key-row_qtd_preco [data-testid="stHorizontalBlock"] { grid-template-columns: 0.85fr 1.15fr !important; align-items: end !important; }
-.st-key-acao_add_voz [data-testid="stHorizontalBlock"] { grid-template-columns: 1fr 1.35fr !important; align-items: center !important; }
+.st-key-row_qtd_preco [data-testid="stHorizontalBlock"] { grid-template-columns: 0.9fr 1.1fr !important; align-items: end !important; }
 .st-key-add_lista_row [data-testid="stHorizontalBlock"] { grid-template-columns: minmax(0, 1fr) 64px !important; align-items: end !important; }
 .st-key-lista_chk_box [data-testid="stHorizontalBlock"] { grid-template-columns: minmax(0, 1fr) 40px 40px !important; gap: 0.25rem !important; }
 .st-key-fam_bar [data-testid="stHorizontalBlock"] { grid-template-columns: minmax(0, 1fr) auto !important; gap: 0.45rem !important; }
 [class*="st-key-compra_grp_"] [data-testid="stHorizontalBlock"], [class*="st-key-adm_ad_row_"] [data-testid="stHorizontalBlock"] { grid-template-columns: minmax(0, 1fr) 42px !important; gap: 0.35rem !important; }
-[class*="st-key-edit_btns_"] [data-testid="stHorizontalBlock"] { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+[class*="st-key-edit_btns_"] [data-testid="stHorizontalBlock"] { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 0.32rem !important; }
+[class*="st-key-edit_btns_"] .stButton > button, [class*="st-key-edit_btns_"] .stFormSubmitButton > button {
+    font-size: 0.78rem !important; padding: 0.36rem 0.2rem !important; white-space: nowrap !important;
+}
 [class*="st-key-kpi_4cols"] [data-testid="stHorizontalBlock"] { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 0.5rem !important; width: 100% !important; }
 [class*="st-key-kpi_3cols"] [data-testid="stHorizontalBlock"] { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 0.5rem !important; width: 100% !important; }
 [class*="st-key-mkt_card_"] [data-testid="stHorizontalBlock"] { grid-template-columns: minmax(0, 1fr) auto !important; align-items: center !important; }
 [class*="st-key-kpi_2cols"] [data-testid="stColumn"], [class*="st-key-kpi_3cols"] [data-testid="stColumn"],
 [class*="st-key-kpi_4cols"] [data-testid="stColumn"], .st-key-row_qtd_preco [data-testid="stColumn"],
-.st-key-acao_add_voz [data-testid="stColumn"], .st-key-add_lista_row [data-testid="stColumn"], .st-key-lista_chk_box [data-testid="stColumn"],
+.st-key-add_lista_row [data-testid="stColumn"], .st-key-lista_chk_box [data-testid="stColumn"],
 [class*="st-key-compra_grp_"] [data-testid="stColumn"], [class*="st-key-edit_qp_"] [data-testid="stColumn"],
 [class*="st-key-edit_btns_"] [data-testid="stColumn"], .st-key-foto_btns_row [data-testid="stColumn"],
 .st-key-foto_pos_row [data-testid="stColumn"], [class*="st-key-mkt_card_"] [data-testid="stColumn"],
 .st-key-fam_bar [data-testid="stColumn"], [class*="st-key-adm_ad_row_"] [data-testid="stColumn"] { width: 100% !important; min-width: 0 !important; flex: none !important; }
 
-/* Gravador de Áudio Nativo */
-.st-key-acao_add_voz .stButton > button { height: 44px !important; min-height: 44px !important; margin: 0 !important; }
-.st-key-acao_add_voz [data-testid="stAudioInput"] { width: 100% !important; margin: 0 !important; }
-.st-key-acao_add_voz [data-testid="stAudioInput"] > div { background: linear-gradient(135deg, #FEF2F2, #EFF6FF) !important; border: 1.5px solid #CBD5E1 !important; border-radius: 14px !important; min-height: 44px !important; }
-.st-key-acao_add_voz [data-testid="stAudioInput"] button[aria-label*="Stop" i],
-.st-key-acao_add_voz [data-testid="stAudioInput"] button[aria-label*="Parar" i] { background: #D91E2A !important; color: #FFFFFF !important; border-radius: 10px !important; }
+/* Gravador de Áudio Fallback (sem cortar texto de erro) */
+.st-key-acao_voz_fallback [data-testid="stAudioInput"] { width: 100% !important; margin: 0 !important; }
+.st-key-acao_voz_fallback [data-testid="stAudioInput"] > div { background: linear-gradient(135deg, #FEF2F2, #EFF6FF) !important; border: 1.5px solid #CBD5E1 !important; border-radius: 14px !important; height: auto !important; min-height: 44px !important; padding: 0.25rem 0.5rem !important; }
 
 /* Compra Ativa, Lista & Família */
 .st-key-lista_chk_box .stButton > button, [class*="st-key-compra_grp_"] .stButton > button { padding: 0.25rem 0.2rem !important; min-height: 2.1rem !important; font-size: 0.85rem !important; }
@@ -419,7 +426,7 @@ div[data-testid="stProgress"] > div > div > div > div { background: linear-gradi
 }
 
 @media (max-width: 680px) {
-    .block-container { padding: 3.9rem 0.65rem 4.5rem 0.65rem !important; }
+    .block-container { padding: 3.9rem 0.65rem 5.8rem 0.65rem !important; }
     .st-key-topo_nubank { padding: 0.85rem 0.9rem !important; margin-bottom: 0.5rem !important; border-radius: 18px !important; }
     .listai-nu-hello { font-size: 1.06rem !important; }
     .st-key-topo_nubank .stButton > button { padding: 0.32rem 0.72rem !important; font-size: 0.76rem !important; }
@@ -544,7 +551,7 @@ REGRAS_CATEGORIA = sorted(
 )
 
 
-# --- Segredos, HTTP e Supabase ---
+# --- Segredos, HTTP e Supabase / Modo Offline ---
 def ler_segredo(nome):
     if v := os.getenv(nome):
         return v.strip()
@@ -556,6 +563,10 @@ def ler_segredo(nome):
     return ""
 
 
+def modo_offline_forcado():
+    return ler_segredo("LISTAI_OFFLINE").lower() in ("1", "true", "sim")
+
+
 @st.cache_resource
 def obter_config_supabase():
     url = re.sub(r"/rest/v1/?$", "", ler_segredo("SUPABASE_URL").rstrip("/"))
@@ -564,6 +575,8 @@ def obter_config_supabase():
 
 
 def supabase_ativo():
+    if modo_offline_forcado():
+        return False
     return obter_config_supabase()[0] is not None
 
 
@@ -585,7 +598,10 @@ def sb_req(method, tabela, params=None, json_data=None, extra_headers=None):
         headers["Authorization"] = f"Bearer {key}"
     if extra_headers:
         headers.update(extra_headers)
-    resp = obter_http_session().request(method, f"{url}/rest/v1/{tabela}", headers=headers, params=params, json=json_data, timeout=8)
+    try:
+        resp = obter_http_session().request(method, f"{url}/rest/v1/{tabela}", headers=headers, params=params, json=json_data, timeout=8)
+    except Exception as exc:
+        raise RuntimeError("Sem conexão com a internet no momento. Verifique sua rede ou use o Modo Offline (LISTAI_OFFLINE=1).") from exc
     if not resp.ok:
         detalhe = ""
         try:
@@ -725,7 +741,7 @@ def limpar_estado_usuario(incluir_auth=False):
         "sel_reg_compra", "sel_merc_compra", "regiao_para_selecionar", "merc_para_selecionar",
         "input_nova_regiao", "res_manual", "ultima_foto_hash", "foto_versao", "edit_compra_idx",
         "edit_hist_idx", "valor_categoria", "compra_ativa", "compra_sessao_ids",
-        "mkt_limite_exib", "db_limite_mercs", "leitor_pix_modo",
+        "mkt_limite_exib", "db_limite_mercs", "leitor_pix_modo", "_voz_v2_last_ts",
         "_ss_perfil", "_ss_perfil_owner", "_ss_compras_df", "_ss_compras_proc",
         "_ss_compras_owner", "_ss_compras_ver", "_ss_compras_proc_ver",
         "_ss_pre_lista_df", "_ss_pre_lista_owner", "_ss_foto_b64", "_ss_foto_owner", "_ss_favoritos",
@@ -735,7 +751,7 @@ def limpar_estado_usuario(incluir_auth=False):
         st.session_state.update({"autenticado": False, "usuario_logado": ""})
         chaves.update({"modo_login", "rec_usuario", "msg_login_ok", "gemini_api_key_usuario", "pagina_atual", "pagina_anterior"})
     for k in list(st.session_state.keys()):
-        if k.startswith(("num_lim_", "chk_bloq_", "up_foto_", "audio_zap_", "up_cupom_", "cam_cupom_", "chk_foto_item_", "nfce_in_", "ean_in_")) or k in chaves:
+        if k.startswith(("num_lim_", "chk_bloq_", "up_foto_", "audio_zap_", "voz_gravador_v2_", "up_cupom_", "cam_cupom_", "chk_foto_item_", "nfce_in_", "ean_in_")) or k in chaves:
             st.session_state.pop(k, None)
 
 

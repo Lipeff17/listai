@@ -44,6 +44,7 @@ from config import (
     limpar_estado_usuario,
     mascarar_email,
     mascarar_telefone,
+    modo_offline_forcado,
     normalizar_texto,
     obter_api_key_gemini,
     obter_arquivo_usuario,
@@ -82,11 +83,14 @@ from dados import (
     detectar_alertas_oferta,
     excluir_compras_usuario,
     excluir_conta_usuario,
+    exportar_backup_usuario_json,
     gerar_codigo_familia,
     gerar_hash_senha,
+    importar_backup_usuario_json,
     limpar_comunidade,
     listar_produtos_evolucao,
     listar_usuarios_admin,
+    localizar_itens_lista_na_compra_mes,
     montar_lista_mercados_classificada,
     obter_compras_com_datas,
     obter_dono_lista,
@@ -108,6 +112,7 @@ from dados import (
     salvar_preferencias_gps,
     salvar_usuario_unico,
     selecionar_anuncio_inteligente,
+    sincronizar_compra_na_lista,
     usuario_ja_existe,
     validar_codigo_familia,
     verificar_senha,
@@ -115,6 +120,7 @@ from dados import (
 from ia_leitor import (
     identificar_categoria,
     reconhecer_produto_por_voz,
+    renderizar_gravador_voz_v2,
     renderizar_leitor_pix,
 )
 
@@ -252,10 +258,10 @@ def renderizar_tutorial_app(expandido=False):
         st.markdown(
             """
 * **🛒 Compra:** escolha o mercado, toque em **Iniciar Compra** e lance itens **digitando**, falando no **microfone 🎤** ou usando o **📷 Leitor estilo Pix** *(código de barras, etiqueta, cupom fiscal ou link NFC-e)*.
-* **📝 Lista & 💡 Compra Dividida:** anote o que falta, divida a lista com a família (`CASA-XXXXXX`) e veja se vale mais a pena comprar em **1 mercado** ou dividir em **2 mercados**.
+* **📝 Lista & OK Automático:** anote o que falta; quando você comprar o item no mês, ele recebe **✅ OK automático** na lista! Divida com a família (`CASA-XXXXXX`) e compare em **1 ou 2 mercados**.
 * **🏆 Preços & 🔔 Alertas:** marque seus **⭐ Favoritos** e receba alertas automáticos quando estiverem abaixo da média na região.
 * **📊 Gráficos & 📈 Inflação:** acompanhe gastos mensais, limite de orçamento e a **evolução do preço por produto**.
-* **🗺️ Mercados & 📲 Atalho:** ative o **GPS** para ver o ranking dos mercados por preço. *Dica: no menu do navegador (`⋮` ou Compartilhar), toque em **"Adicionar à tela inicial"** para usar como app!*
+* **🗺️ Mercados & 💾 Offline:** ative o **GPS** para ver o ranking dos mercados da **sua região**. Em **👤 Perfil**, você também pode baixar ou restaurar um backup completo.
             """.strip()
         )
 
@@ -552,6 +558,8 @@ def avatar_html(nome, usuario, tamanho=48, solido=False):
 
 
 def exibir_banner_anuncio_topo():
+    if modo_offline_forcado():
+        return
     script_secret = ler_segredo("AD_BANNER_HTML")
     cadastrados, _ = carregar_anuncios_cadastrados()
     script_ad = next((a["script_html"] for a in cadastrados if a.get("script_html")), "")
@@ -580,6 +588,8 @@ def exibir_banner_anuncio_topo():
 
 
 def exibir_rodape_anuncio(gps_regiao):
+    if modo_offline_forcado():
+        return
     ad, motivo = selecionar_anuncio_inteligente(gps_regiao, st.session_state.get("pagina_atual", ""))
     url = ad["url"] if str(ad["url"]).startswith("https://") else "https://"
     cupom_html = f'<span class="listai-ad-cupom">🏷️ Cupom: {html.escape(ad["cupom"])}</span>' if ad.get("cupom") else ""
@@ -595,7 +605,7 @@ def exibir_rodape_anuncio(gps_regiao):
 
 def renderizar_topo_nubank(nome_usuario, usuario_atual, gps_regiao):
     p_nome = nome_usuario.strip().split()[0] if nome_usuario.strip() else usuario_atual
-    sub_reg = f"📍 {gps_regiao}" if gps_regiao else "Lista inteligente e menor preço"
+    sub_reg = f"📍 {gps_regiao}" if gps_regiao else ("📴 Modo Offline Local" if not supabase_ativo() else "Lista inteligente e menor preço")
     no_perfil = st.session_state["pagina_atual"] == PAGINA_PERFIL
 
     with st.container(key="topo_nubank"):
@@ -669,7 +679,9 @@ def renderizar_editor_compra(df_c, idx_edit, state_key, usuario):
         with st.container(key=f"edit_qp_{state_key}"):
             cq, cp = st.columns(2)
             e_qtd = cq.number_input("Qtd", min_value=1, value=max(1, int(float(r.get("Quantidade", 1) or 1))), step=1)
-            e_preco = cp.number_input("Preço (R$)", min_value=0.01, value=max(0.01, float(r.get("Preço Unitário", 1.0) or 1.0)), step=0.01, format="%.2f")
+            with cp:
+                with st.container(key="preco_limpo"):
+                    e_preco = st.number_input("Preço (R$)", min_value=0.01, value=max(0.01, float(r.get("Preço Unitário", 1.0) or 1.0)), step=0.01, format="%.2f")
         e_cat = st.selectbox("Categoria", LISTA_CATEGORIAS, index=LISTA_CATEGORIAS.index(cat_at) if cat_at in LISTA_CATEGORIAS else LISTA_CATEGORIAS.index("Outros"))
         e_merc = st.text_input("Supermercado", value=str(r.get("Supermercado", "")))
         e_dt = st.date_input("Data", value=dt_p.date() if pd.notna(dt_p) else date.today(), format="DD/MM/YYYY")
@@ -854,7 +866,8 @@ def _ao_alternar_item_lista(dono_lista, item_id, chk_key):
 
 @_st_fragment
 def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
-    df_c, _ = obter_compras_com_datas(usuario_atual)
+    df_c, df_v = obter_compras_com_datas(usuario_atual)
+    mes_hoje = date.today().strftime("%Y-%m")
     cod_fam = obter_grupo_lista_atual(usuario_atual)
     dono_lista = obter_dono_lista(usuario_atual)
     versao = st.session_state["form_versao"]
@@ -889,16 +902,27 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
 
         df_pre = carregar_pre_lista(dono_lista)
         if not df_pre.empty:
-            tot_l, pegos = len(df_pre), int(df_pre["Comprado"].sum())
-            st.progress(pegos / tot_l, text=f"✅ {pegos} de {tot_l} no carrinho ({int((pegos / tot_l) * 100)}%)")
+            localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje)
+            tot_l = len(df_pre)
+            pegos = sum(1 for r in df_pre.to_dict("records") if bool(r["Comprado"]) or str(r["ID"]) in localizados_mes)
+            st.progress(pegos / tot_l, text=f"✅ {pegos} de {tot_l} ok no mês ({int((pegos / tot_l) * 100)}%)")
+            if localizados_mes:
+                st.caption("💡 Itens localizados nas suas compras deste mês recebem **✅ OK automático**.")
 
+            df_pre_exib = df_pre.assign(_ok=df_pre["Comprado"] | df_pre["ID"].astype(str).isin(localizados_mes.keys())).sort_values(by="_ok", ascending=True)
             with st.container(key="lista_chk_box"):
-                for _, row in df_pre.sort_values(by="Comprado", ascending=True).iterrows():
+                for _, row in df_pre_exib.iterrows():
                     iid, nome_i, qtd_i, cat_i, pego = row["ID"], row["Produto"], int(row["Quantidade"]), row["Categoria"] or "Outros", bool(row["Comprado"])
                     ico_i = ICONES_CATEGORIA.get(cat_i, "📦")
+                    loc = localizados_mes.get(str(iid))
                     c_chk, c_lnc, c_del = st.columns([6, 1, 1])
-                    lbl = f"~~{ico_i} {nome_i} (x{qtd_i})~~" if pego else f"**{ico_i} {nome_i}** (x{qtd_i}) · *{cat_i}*"
-                    c_chk.checkbox(lbl, value=pego, key=f"chk_pre_{iid}", on_change=_ao_alternar_item_lista, args=(dono_lista, iid, f"chk_pre_{iid}"))
+
+                    if loc:
+                        lbl = f"~~{ico_i} {nome_i} (x{qtd_i})~~ · ✅ *OK na compra do mês ({loc['produto']} • {loc['data']} • {formatar_reais(loc['preco'])})*"
+                        c_chk.checkbox(lbl, value=True, disabled=True, key=f"chk_pre_mes_{iid}")
+                    else:
+                        lbl = f"~~{ico_i} {nome_i} (x{qtd_i})~~" if pego else f"**{ico_i} {nome_i}** (x{qtd_i}) · *{cat_i}*"
+                        c_chk.checkbox(lbl, value=pego, key=f"chk_pre_{iid}", on_change=_ao_alternar_item_lista, args=(dono_lista, iid, f"chk_pre_{iid}"))
 
                     if c_lnc.button("💰", key=f"btn_lancar_{iid}", help="Lançar preço em Compra", use_container_width=True):
                         atualizar_item_pre_lista(dono_lista, iid, Comprado=True)
@@ -916,6 +940,7 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
 
             df_pre = carregar_pre_lista(dono_lista)
             if not df_pre.empty:
+                localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje)
                 with st.expander("✏️ Ajustar item ou categoria da lista"):
                     ops_l = {idx: f"{r['Produto']} (x{int(r['Quantidade'])}) — {r['Categoria'] or 'Outros'}" for idx, r in df_pre.iterrows()}
                     idx_l = st.selectbox("Item da lista", list(ops_l.keys()), format_func=lambda i: ops_l[i], key="sel_aj_lista")
@@ -931,17 +956,18 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
                             atualizar_item_pre_lista(dono_lista, row_l["ID"], Produto=aj_nome.strip(), Quantidade=int(aj_qtd), Categoria=aj_cat)
                             rerun_fragmento()
 
-                pegos_atual = int(df_pre["Comprado"].sum())
+                ids_auto_ok = list(localizados_mes.keys())
+                pegos_atual = sum(1 for r in df_pre.to_dict("records") if bool(r["Comprado"]) or str(r["ID"]) in localizados_mes)
                 with st.container(key="kpi_2cols_lista"):
                     a1, a2 = st.columns(2)
                     if a1.button("🧹 Limpar marcados", disabled=(pegos_atual == 0), use_container_width=True):
-                        remover_pre_lista(dono_lista, apenas_marcados=True)
+                        remover_pre_lista(dono_lista, apenas_marcados=True, ids_extras=ids_auto_ok)
                         rerun_fragmento()
                     if a2.button("🗑️ Limpar lista", use_container_width=True):
                         remover_pre_lista(dono_lista, tudo=True)
                         rerun_fragmento()
 
-                df_pend = df_pre[~df_pre["Comprado"]]
+                df_pend = df_pre[(~df_pre["Comprado"]) & (~df_pre["ID"].astype(str).isin(localizados_mes.keys()))]
                 if not df_pend.empty:
                     df_com = carregar_comunidade_ordenada()
                     res_comp, escopo = comparar_lista_nos_mercados(df_pend, df_com, gps_regiao)
@@ -960,7 +986,6 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
                             unsafe_allow_html=True,
                         )
 
-                        # v2.0: Compra Dividida Inteligente
                         if cesta_div := calcular_cesta_dividida(df_pend, df_com, gps_regiao, res_comp=res_comp):
                             st.markdown(
                                 f'<div class="listai-split-card">'
@@ -1159,7 +1184,8 @@ def pagina_compra(ctx):
     df_c, df_v = obter_compras_com_datas(usuario_atual)
     gasto_mes = 0.0 if df_v.empty else float(df_v.loc[df_v["Mês"] == mes_hoje, "Total"].sum())
     df_pre = carregar_pre_lista(obter_dono_lista(usuario_atual))
-    pend = int((~df_pre["Comprado"]).sum()) if not df_pre.empty else 0
+    localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje)
+    pend = sum(1 for r in df_pre.to_dict("records") if not bool(r.get("Comprado")) and str(r.get("ID")) not in localizados_mes) if not df_pre.empty else 0
 
     with st.container(key="kpi_2cols_compra"):
         k1, k2 = st.columns(2)
@@ -1228,7 +1254,7 @@ def pagina_compra(ctx):
     with st.container(border=True):
         st.markdown("#### 🛒 Adicionar Produto")
         merc_esc = st.selectbox("🏪 Supermercado", op_merc, key="sel_merc_compra", format_func=(lambda m: f"{m} ({formatar_distancia(dist_gps[m])})" if reg_ativa == gps_regiao and dist_gps.get(m) is not None else m))
-        merc_final = st.text_input("Nome do Supermercado", placeholder="Ex: Atacadão, Mercado Central").strip() if merc_esc == "➕ Novo supermercado..." else merc_esc
+        merc_final = st.text_input("Nome do Supermercado", placeholder="Ex: Atacadão, Mercado Central", key="in_merc_ativa").strip() if merc_esc == "➕ Novo supermercado..." else merc_esc
 
         if aviso := st.session_state.get("aviso_voz"):
             txt_v = f'🎤 **Ouvi:** *"{aviso["transcricao"]}"* • **{aviso["categoria"]}**' + (f" • **{aviso['supermercado']}**" if aviso.get("supermercado") else "")
@@ -1242,21 +1268,22 @@ def pagina_compra(ctx):
         with st.container(key="row_qtd_preco"):
             c_qtd, c_prc = st.columns(2)
             qtd = c_qtd.number_input("Qtd", min_value=1, value=int(st.session_state["valor_quantidade"]), step=1, key=f"input_qtd_{versao}")
-            preco = c_prc.number_input("Preço (R$)", min_value=0.01, value=float(st.session_state["valor_preco"]), step=0.01, format="%.2f", key=f"input_preco_{versao}")
+            with c_prc:
+                with st.container(key="preco_limpo"):
+                    preco = st.number_input("Preço (R$)", min_value=0.01, value=float(st.session_state["valor_preco"]), step=0.01, format="%.2f", key=f"input_preco_{versao}")
 
         cat_opcoes = ["✨ Automática"] + LISTA_CATEGORIAS
         cat_def = st.session_state.get("valor_categoria", "✨ Automática")
         cat_esc = st.selectbox("🏷️ Categoria", cat_opcoes, index=cat_opcoes.index(cat_def) if cat_def in cat_opcoes else 0, key=f"input_cat_{versao}", format_func=lambda c: c if c == "✨ Automática" else f"{ICONES_CATEGORIA.get(c, '📦')} {c}")
 
-        with st.container(key="acao_add_voz"):
-            c_add, c_mic = st.columns([1, 1.35], vertical_alignment="center")
-            clicou_add = c_add.button("✅ Adicionar", type="primary", use_container_width=True, key=f"btn_add_prod_{versao}")
-            audio = c_mic.audio_input("Por Voz", label_visibility="collapsed", key=f"audio_zap_{versao}")
+        clicou_add = st.button("✅ Adicionar", type="primary", use_container_width=True, key=f"btn_add_prod_{versao}")
 
-        st.caption("🎤 Toque no microfone ao lado para falar (ex: *'2 arroz por 24,90'*)." if api_key else "🎤 Para usar a voz ou o leitor Pix, informe sua Chave Gemini em **👤 Perfil → Inteligência Artificial**.")
+        audio_res = renderizar_gravador_voz_v2(versao)
+        if not api_key:
+            st.caption("🎤 Para usar a voz ou o leitor Pix, informe sua Chave Gemini em **👤 Perfil → Inteligência Artificial**.")
 
-        if audio is not None:
-            ab = audio.getvalue()
+        if audio_res is not None:
+            ab, audio_mime = audio_res
             ah = hashlib.sha256(ab).hexdigest()
             if ah != st.session_state.get("ultimo_audio_hash"):
                 st.session_state["ultimo_audio_hash"] = ah
@@ -1266,7 +1293,7 @@ def pagina_compra(ctx):
                 else:
                     with st.spinner("Ouvindo e preenchendo..."):
                         try:
-                            dv = reconhecer_produto_por_voz(ab, api_key, mime_type=getattr(audio, "type", None) or "audio/wav")
+                            dv = reconhecer_produto_por_voz(ab, api_key, mime_type=audio_mime or "audio/webm")
                             if not dv["produto"]:
                                 st.session_state.update({"aviso_voz_erro": "Não entendi o produto. Tente falar mais perto do microfone.", "form_versao": versao + 1})
                             else:
@@ -1306,6 +1333,7 @@ def pagina_compra(ctx):
                     linhas_u = [[data_c.isoformat(), reg_final, merc_usar, it["produto"], it["categoria"], it["quantidade"], it["preco_unitario"], it["quantidade"] * it["preco_unitario"]] for it in selecionados]
                     novos_ids = salvar_compra_usuario(usuario_atual, pd.DataFrame(linhas_u, columns=COLUNAS))
                     st.session_state.setdefault("compra_sessao_ids", []).extend(novos_ids)
+                    marcados_l = sincronizar_compra_na_lista(obter_dono_lista(usuario_atual), [it["produto"] for it in selecionados], data_c)
                     if comp:
                         linhas_c = [[data_c.isoformat(), reg_final, merc_usar, it["produto"], it["categoria"], it["preco_unitario"], nome_usuario] for it in selecionados]
                         salvar_preco_comunidade(pd.DataFrame(linhas_c, columns=COLUNAS_COMUNIDADE))
@@ -1313,7 +1341,8 @@ def pagina_compra(ctx):
                         st.session_state["msg_limite_alerta"] = f"⚠️ Gastos do mês chegaram a **{formatar_reais(novo_tot)}** (acima do limite de **{formatar_reais(lim)}**)."
                     st.session_state.pop("itens_foto_lidos", None)
                     st.session_state.pop("ultimo_cupom_hash", None)
-                    st.session_state.update({"msg_sucesso": f"📸 **{len(selecionados)} item(ns)** salvos em **{merc_usar}**!", "merc_para_selecionar": merc_usar, "form_versao": versao + 1})
+                    extra_l = f" 📝 Lista OK: {', '.join(marcados_l)}." if marcados_l else ""
+                    st.session_state.update({"msg_sucesso": f"📸 **{len(selecionados)} item(ns)** salvos em **{merc_usar}**!{extra_l}", "merc_para_selecionar": merc_usar, "form_versao": versao + 1})
                     st.rerun()
 
         if clicou_add:
@@ -1333,10 +1362,13 @@ def pagina_compra(ctx):
                     registrar_varios_mercados(reg_final, [merc_final])
                     novos_ids = salvar_compra_usuario(usuario_atual, pd.DataFrame([[data_c.isoformat(), reg_final, merc_final, prod_ok, cat, qtd, preco, v_tot]], columns=COLUNAS))
                     st.session_state.setdefault("compra_sessao_ids", []).extend(novos_ids)
+                    marcados_l = sincronizar_compra_na_lista(obter_dono_lista(usuario_atual), [prod_ok], data_c)
                     extra = ""
                     if comp:
                         salvar_preco_comunidade(pd.DataFrame([[data_c.isoformat(), reg_final, merc_final, prod_ok, cat, preco, nome_usuario]], columns=COLUNAS_COMUNIDADE))
                         extra = " Preço compartilhado!"
+                    if marcados_l:
+                        extra += f" 📝 Lista OK: **{', '.join(marcados_l)}**."
                     if lim > 0 and mes_c == mes_hoje and novo_tot > lim:
                         st.session_state["msg_limite_alerta"] = f"⚠️ Gastos do mês chegaram a **{formatar_reais(novo_tot)}** (acima do limite de **{formatar_reais(lim)}**)."
                     st.session_state.update({
@@ -1384,7 +1416,6 @@ def pagina_graficos(ctx):
         with st.container(border=True):
             st.info("Você ainda não tem compras registradas. Adicione em **🛒 Compra**!")
 
-    # v2.0: Evolução / Inflação por Produto
     df_com = carregar_comunidade_ordenada()
     prods_ev = listar_produtos_evolucao(df_c, df_com, gps_regiao)
     if prods_ev:
@@ -1504,7 +1535,6 @@ def pagina_precos(ctx):
     st.subheader("🏆 Banco de Preços por Supermercado")
     df_ord = carregar_comunidade_ordenada()
 
-    # v2.0: ⭐ Favoritos & 🔔 Alertas de Oferta
     favs = carregar_favoritos(usuario_atual)
     alertas = detectar_alertas_oferta(usuario_atual, df_ord, gps_regiao, favoritos=favs)
     with st.expander(f"🔔 Alertas de Oferta & ⭐ Favoritos ({len(alertas)})", expanded=bool(alertas)):
@@ -1677,6 +1707,7 @@ def pagina_mercados(ctx):
                             if nova:
                                 registrar_varios_mercados(gps_regiao, [m["Supermercado"] for m in nova])
                             salvar_preferencias_gps(gps_coords[0], gps_coords[1], gps_regiao, usuario_atual)
+                            st.session_state.pop("res_manual", None)
                             st.session_state.update({"gps_detalhes": nova, "gps_mercados": resumir_mercados(nova), "gps_raio_atual": raio, "mkt_limite_exib": 15})
                             st.rerun()
                         except Exception as e:
@@ -1703,6 +1734,9 @@ def pagina_mercados(ctx):
     if res_m and res_m.get("nome_local"):
         reg_exib, det_exib = res_m["regiao"], res_m["lista"]
         st.success(f"📍 Exibindo busca para **{res_m['nome_local']}** ({len(det_exib)} no raio de {raio} km).")
+        if gps_regiao and st.button(f"📍 Voltar para minha região ({gps_regiao})", use_container_width=True, key="btn_voltar_gps_reg"):
+            st.session_state.pop("res_manual", None)
+            st.rerun()
     elif gps_regiao:
         reg_exib, det_exib = gps_regiao, st.session_state.get("gps_detalhes", [])
     else:
@@ -1712,11 +1746,11 @@ def pagina_mercados(ctx):
     df_com = carregar_comunidade_ordenada()
     lista_rank = montar_lista_mercados_classificada(reg_exib, det_exib, mercados_reg.get(reg_exib, []), df_com)
     if not lista_rank:
-        st.info("Nenhum supermercado encontrado nesta região ainda. Ative seu GPS ou busque uma cidade acima.")
+        st.info(f"Nenhum supermercado encontrado em **{reg_exib or 'sua região'}** ainda. Ative seu GPS ou busque sua cidade acima.")
         return
 
-    st.markdown(f"#### 🏆 Classificação por Preço — {html.escape(reg_exib or 'Região')}")
-    st.caption("Ordenados do **mais barato** para o mais caro com base nos preços compartilhados pela comunidade.")
+    st.markdown(f"#### 🏆 Ranking da sua região — {html.escape(reg_exib or 'Região')}")
+    st.caption("Exibindo somente os supermercados da região atual, ordenados do mais barato ao mais caro.")
 
     com_mapa = [x for x in lista_rank if x.get("lat") is not None and x.get("lon") is not None]
     aba_lista, aba_mapa = st.tabs([f"📋 Ranking ({len(lista_rank)})", f"🗺️ Mapa ({len(com_mapa)})"])
@@ -1778,7 +1812,12 @@ def pagina_perfil(ctx):
     df_p, _ = obter_compras_com_datas(usuario_atual)
     sub_p = f"@{usuario_atual}" + (f" • Desde {reg_u['criado_em']}" if reg_u.get("criado_em") else "")
 
-    st.caption("☁️ Banco na nuvem: **Supabase conectado**" if supabase_ativo() else "💾 Armazenamento local (configure `SUPABASE_URL` e `SUPABASE_KEY` nos Secrets para salvar na nuvem)")
+    if modo_offline_forcado():
+        st.caption("📴 **Modo Offline Local ativo** (`LISTAI_OFFLINE=1`) — tudo salvo diretamente neste aparelho/PC.")
+    elif supabase_ativo():
+        st.caption("☁️ Banco na nuvem: **Supabase conectado**")
+    else:
+        st.caption("💾 **Armazenamento Local (Offline)** — configure `SUPABASE_URL` e `SUPABASE_KEY` nos Secrets se quiser sincronizar na nuvem.")
 
     with st.container(border=True):
         if err_f := st.session_state.pop("msg_foto_erro", None):
@@ -1911,6 +1950,24 @@ def pagina_perfil(ctx):
                     st.info(f"📌 Região: **{gps_regiao}**")
             with st.expander("📡 Atualizar localização GPS", expanded=not bool(gps_coords)):
                 renderizar_botao_gps(usuario_atual, key_prefix="perfil")
+
+        with st.expander("💾 Modo Offline & Backup de Dados", expanded=False):
+            st.caption("Exporte seus dados para guardar uma cópia no celular/PC ou transferir para uma instalação offline.")
+            st.download_button(
+                "⬇️ Baixar Backup Completo (.json)",
+                data=exportar_backup_usuario_json(usuario_atual),
+                file_name=f"listai_backup_{usuario_atual}_{date.today().isoformat()}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+            up_bkp = st.file_uploader("Restaurar de um backup (.json)", type=["json"], key="up_backup_json")
+            if up_bkp is not None and st.button("♻️ Restaurar backup agora", type="primary", use_container_width=True, key="btn_restaurar_bkp"):
+                try:
+                    qc, qp_b = importar_backup_usuario_json(usuario_atual, up_bkp.getvalue())
+                    st.session_state["msg_sucesso"] = f"Backup restaurado! **{qc}** compras e **{qp_b}** itens na lista."
+                    st.rerun()
+                except Exception as err_bkp:
+                    st.error(f"⚠️ Erro ao restaurar backup: {err_bkp}")
 
         with st.expander("⚙️ Inteligência Artificial (API Gemini)", expanded=not bool(api_key)):
             if api_key and origem_api == "secrets":

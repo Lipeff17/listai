@@ -284,6 +284,72 @@ def salvar_favoritos(usuario, lista_favs):
     return limpos
 
 
+# --- Backup / Restauração Offline (JSON) ---
+def exportar_backup_usuario_json(usuario):
+    df_c = carregar_dados(usuario)
+    dono_l = obter_dono_lista(usuario)
+    df_p = carregar_pre_lista(dono_l)
+    pacote = {
+        "versao": "2.0",
+        "exportado_em": date.today().isoformat(),
+        "usuario": usuario,
+        "compras": df_c[COLUNAS].to_dict("records") if not df_c.empty else [],
+        "pre_lista": df_p[COLUNAS_PRE_LISTA].to_dict("records") if not df_p.empty else [],
+        "favoritos": carregar_favoritos(usuario),
+        "orcamento": carregar_orcamento_mensal(usuario),
+        "gps": carregar_preferencias_gps(usuario),
+    }
+    return json.dumps(pacote, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def importar_backup_usuario_json(usuario, raw_bytes):
+    pacote = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(pacote, dict):
+        raise ValueError("Arquivo de backup inválido.")
+
+    compras_reg = pacote.get("compras") or []
+    if isinstance(compras_reg, list) and compras_reg:
+        df_imp = pd.DataFrame(compras_reg)
+        for c in COLUNAS:
+            if c not in df_imp.columns:
+                df_imp[c] = 0.0 if c in ("Quantidade", "Preço Unitário", "Total") else ""
+        df_imp = df_imp[COLUNAS].copy()
+        for c in ("Quantidade", "Preço Unitário", "Total"):
+            df_imp[c] = pd.to_numeric(df_imp[c], errors="coerce").fillna(0.0)
+        excluir_compras_usuario(usuario, tudo=True)
+        salvar_compra_usuario(usuario, df_imp)
+
+    pre_reg = pacote.get("pre_lista") or []
+    if isinstance(pre_reg, list) and pre_reg:
+        dono_l = obter_dono_lista(usuario)
+        remover_pre_lista(dono_l, tudo=True)
+        novos = [
+            {
+                "ID": str(r.get("ID") or uuid.uuid4()),
+                "Produto": str(r.get("Produto") or "").strip(),
+                "Quantidade": max(1, int(r.get("Quantidade") or 1)),
+                "Categoria": str(r.get("Categoria") or "Outros"),
+                "Comprado": bool(r.get("Comprado") or False),
+            }
+            for r in pre_reg if str(r.get("Produto") or "").strip()
+        ]
+        if novos:
+            if supabase_ativo():
+                payload = [{"id": r["ID"], "usuario": dono_l, "produto": r["Produto"], "quantidade": r["Quantidade"], "categoria": r["Categoria"], "comprado": r["Comprado"]} for r in novos]
+                sb_req("POST", "pre_lista", json_data=payload)
+            else:
+                pd.DataFrame(novos, columns=COLUNAS_PRE_LISTA).to_csv(obter_arquivo_usuario(dono_l, "pre_lista.csv"), index=False)
+            st.session_state.pop("_ss_pre_lista_df", None)
+
+    if isinstance(pacote.get("favoritos"), list):
+        salvar_favoritos(usuario, pacote["favoritos"])
+    if isinstance(pacote.get("orcamento"), dict):
+        salvar_orcamento_mensal(float(pacote["orcamento"].get("limite") or 0.0), bool(pacote["orcamento"].get("bloquear") or False), usuario)
+    if isinstance(pacote.get("gps"), dict) and pacote["gps"].get("lat") is not None and pacote["gps"].get("lon") is not None:
+        salvar_preferencias_gps(pacote["gps"]["lat"], pacote["gps"]["lon"], pacote["gps"].get("regiao", ""), usuario)
+    return len(compras_reg), len(pre_reg)
+
+
 # --- Foto de Perfil ---
 def carregar_foto_perfil_base64(usuario):
     if st.session_state.get("_ss_foto_owner") == usuario and "_ss_foto_b64" in st.session_state:
@@ -629,7 +695,7 @@ def _consultar_mercados_apis(lat_r, lon_r, raio):
         return res
     if (res_nom := consultar_nominatim_mercados(lat_r, lon_r, raio)) is not None:
         return res_nom
-    raise RuntimeError("Servidores de mapa ocupados no momento. Tente novamente.")
+    raise RuntimeError("Servidores de mapa ocupados ou sem conexão no momento. Tente novamente.")
 
 
 def consultar_overpass_mercados(lat, lon, raio):
@@ -1016,12 +1082,16 @@ def atualizar_item_pre_lista(dono_lista, item_id, **campos):
         df_pre[COLUNAS_PRE_LISTA].to_csv(obter_arquivo_usuario(dono_lista, "pre_lista.csv"), index=False)
 
 
-def remover_pre_lista(dono_lista, item_id=None, apenas_marcados=False, tudo=False):
+def remover_pre_lista(dono_lista, item_id=None, apenas_marcados=False, tudo=False, ids_extras=None):
+    extras = {re.sub(r"[^a-zA-Z0-9_-]", "", str(x)) for x in (ids_extras or []) if str(x).strip()}
+    extras.discard("")
     if supabase_ativo():
         if tudo:
             sb_req("DELETE", "pre_lista", params={"usuario": f"eq.{dono_lista}"})
         elif apenas_marcados:
             sb_req("DELETE", "pre_lista", params={"usuario": f"eq.{dono_lista}", "comprado": "is.true"})
+            if extras:
+                sb_req("DELETE", "pre_lista", params={"usuario": f"eq.{dono_lista}", "id": f"in.({','.join(extras)})"})
         elif item_id:
             sb_req("DELETE", "pre_lista", params={"id": f"eq.{item_id}", "usuario": f"eq.{dono_lista}"})
     cp = obter_arquivo_usuario(dono_lista, "pre_lista.csv")
@@ -1031,10 +1101,76 @@ def remover_pre_lista(dono_lista, item_id=None, apenas_marcados=False, tudo=Fals
         st.session_state["_ss_pre_lista_df"] = pd.DataFrame(columns=COLUNAS_PRE_LISTA)
     else:
         df_pre = carregar_pre_lista(dono_lista)
-        df_novo = (df_pre[~df_pre["Comprado"]] if apenas_marcados else df_pre[df_pre["ID"] != str(item_id)]).reset_index(drop=True)
+        if apenas_marcados:
+            df_novo = df_pre[(~df_pre["Comprado"]) & (~df_pre["ID"].astype(str).isin(extras))].reset_index(drop=True)
+        else:
+            df_novo = df_pre[df_pre["ID"] != str(item_id)].reset_index(drop=True)
         st.session_state["_ss_pre_lista_df"] = df_novo
         if not supabase_ativo():
             df_novo[COLUNAS_PRE_LISTA].to_csv(cp, index=False)
+
+
+# --- OK Automático da Lista pela Compra do Mês ---
+def casar_produto_lista_com_compra(nome_lista, nome_compra):
+    it_n = normalizar_texto(nome_lista)
+    cp_n = normalizar_texto(nome_compra)
+    if not it_n or not cp_n:
+        return False
+    if it_n == cp_n:
+        return True
+    if re.search(rf"\b{re.escape(it_n)}\b", cp_n) or re.search(rf"\b{re.escape(cp_n)}\b", it_n):
+        return True
+    tokens_it = [w for w in it_n.split() if len(w) >= 2 and not re.fullmatch(r"\d+(?:kg|g|ml|l|un)?", w)]
+    return bool(tokens_it and all(re.search(rf"\b{re.escape(t)}\b", cp_n) for t in tokens_it))
+
+
+def localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_ref):
+    if df_pre is None or df_pre.empty or df_v is None or df_v.empty or "Mês" not in df_v.columns:
+        return {}
+    df_mes = df_v[df_v["Mês"] == mes_ref]
+    if df_mes.empty:
+        return {}
+    compras_mes = df_mes.iloc[::-1].to_dict("records")
+    encontrados = {}
+    for row in df_pre.to_dict("records"):
+        iid = str(row.get("ID") or "")
+        nome_l = str(row.get("Produto") or "").strip()
+        if not iid or not nome_l:
+            continue
+        for comp in compras_mes:
+            nome_c = str(comp.get("Produto") or "").strip()
+            if casar_produto_lista_com_compra(nome_l, nome_c):
+                dt_v = comp.get("Data_dt")
+                dt_fmt = dt_v.strftime("%d/%m") if pd.notna(dt_v) else str(comp.get("Data") or "")
+                encontrados[iid] = {
+                    "produto": nome_c,
+                    "data": dt_fmt,
+                    "mercado": str(comp.get("Supermercado") or "Mercado"),
+                    "preco": float(comp.get("Preço Unitário") or 0.0),
+                }
+                break
+    return encontrados
+
+
+def sincronizar_compra_na_lista(dono_lista, produtos_comprados, data_compra=None):
+    if not produtos_comprados:
+        return []
+    dt_ref = data_compra or date.today()
+    if dt_ref.strftime("%Y-%m") != date.today().strftime("%Y-%m"):
+        return []
+    df_pre = carregar_pre_lista(dono_lista)
+    if df_pre.empty:
+        return []
+    marcados = []
+    for r in df_pre.to_dict("records"):
+        if bool(r.get("Comprado")):
+            continue
+        iid = str(r.get("ID") or "")
+        nome_l = str(r.get("Produto") or "").strip()
+        if iid and nome_l and any(casar_produto_lista_com_compra(nome_l, p) for p in produtos_comprados):
+            atualizar_item_pre_lista(dono_lista, iid, Comprado=True)
+            marcados.append(nome_l)
+    return marcados
 
 
 # --- Inteligência de Preços, Ranking & Funções v2.0 ---
@@ -1106,8 +1242,10 @@ def comparar_lista_nos_mercados(df_pend, df_com, regiao_alvo=""):
     if df_pend.empty or df_com.empty:
         return [], ""
 
-    df_base = df_com[df_com["Região"] == regiao_alvo] if (regiao_alvo and (df_com["Região"] == regiao_alvo).any()) else df_com
-    escopo = regiao_alvo if (regiao_alvo and (df_com["Região"] == regiao_alvo).any()) else "Todas as regiões"
+    reg_norm = normalizar_texto(regiao_alvo)
+    tem_reg = bool(reg_norm and (df_com["Região"].map(normalizar_texto) == reg_norm).any())
+    df_base = df_com[df_com["Região"].map(normalizar_texto) == reg_norm] if tem_reg else df_com
+    escopo = regiao_alvo if tem_reg else "Todas as regiões"
 
     df_ult = (
         df_base.sort_values(by=["Data_dt", "Preço Unitário"], ascending=[False, True], na_position="last")
@@ -1208,7 +1346,9 @@ def listar_produtos_evolucao(df_c, df_com, regiao_alvo=""):
         for p, cnt in df_c["Produto"].dropna().value_counts().items():
             contagem[str(p).strip()] = contagem.get(str(p).strip(), 0) + int(cnt) * 2
     if not df_com.empty:
-        df_b = df_com[df_com["Região"] == regiao_alvo] if (regiao_alvo and (df_com["Região"] == regiao_alvo).any()) else df_com
+        reg_norm = normalizar_texto(regiao_alvo)
+        tem_reg = bool(reg_norm and (df_com["Região"].map(normalizar_texto) == reg_norm).any())
+        df_b = df_com[df_com["Região"].map(normalizar_texto) == reg_norm] if tem_reg else df_com
         for p, cnt in df_b["Produto"].dropna().value_counts().head(40).items():
             contagem[str(p).strip()] = contagem.get(str(p).strip(), 0) + int(cnt)
     return [p for p, _ in sorted(contagem.items(), key=lambda x: (-x[1], x[0].lower())) if p]
@@ -1225,7 +1365,9 @@ def analisar_evolucao_produto(df_c, df_com, termo, regiao_alvo=""):
     if not df_c.empty:
         fontes.append(("Minha compra", df_c))
     if not df_com.empty:
-        df_b = df_com[df_com["Região"] == regiao_alvo] if (regiao_alvo and (df_com["Região"] == regiao_alvo).any()) else df_com
+        reg_norm = normalizar_texto(regiao_alvo)
+        tem_reg = bool(reg_norm and (df_com["Região"].map(normalizar_texto) == reg_norm).any())
+        df_b = df_com[df_com["Região"].map(normalizar_texto) == reg_norm] if tem_reg else df_com
         fontes.append(("Comunidade", df_b))
 
     for origem, df_src in fontes:
@@ -1276,7 +1418,9 @@ def detectar_alertas_oferta(usuario, df_com, regiao_alvo="", favoritos=None):
     if df_com.empty:
         return []
 
-    df_base = df_com[df_com["Região"] == regiao_alvo] if (regiao_alvo and (df_com["Região"] == regiao_alvo).any()) else df_com
+    reg_norm = normalizar_texto(regiao_alvo)
+    tem_reg = bool(reg_norm and (df_com["Região"].map(normalizar_texto) == reg_norm).any())
+    df_base = df_com[df_com["Região"].map(normalizar_texto) == reg_norm] if tem_reg else df_com
     df_ult = (
         df_base.sort_values(by=["Data_dt", "Preço Unitário"], ascending=[False, True], na_position="last")
         .drop_duplicates(subset=["Merc_norm", "Prod_norm"], keep="first")
@@ -1344,9 +1488,11 @@ def detectar_alertas_oferta(usuario, df_com, regiao_alvo="", favoritos=None):
 
 
 def montar_lista_mercados_classificada(regiao_alvo, detalhes_gps, mercados_salvos, df_com):
-    df_reg = df_com[df_com["Região"] == regiao_alvo] if (not df_com.empty and regiao_alvo) else df_com
-    if df_reg.empty:
-        df_reg = df_com
+    reg_norm = normalizar_texto(regiao_alvo)
+    if not df_com.empty and reg_norm:
+        df_reg = df_com[df_com["Região"].map(normalizar_texto) == reg_norm]
+    else:
+        df_reg = pd.DataFrame(columns=df_com.columns) if not df_com.empty else df_com
     ranking = calcular_ranking_precos_mercados(df_reg)
 
     por_nome = {}
