@@ -2111,4 +2111,8 @@ if msg_lim := st.session_state.pop("msg_limite_alerta", None):
     PAGINA_PERFIL: pagina_perfil,
 }[st.session_state["pagina_atual"]](ctx)
 
-exibir_rodape_anuncio(ctx["gps_regiao"])
+if st.query_params.get("app") == "playstore":
+    st.session_state["eh_app_android"] = True
+
+if not st.session_state.get("eh_app_android", False):
+    exibir_rodape_anuncio(ctx["gps_regiao"])
