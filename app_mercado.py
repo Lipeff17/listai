@@ -2096,6 +2096,10 @@ renderizar_topo_nubank(ctx["nome"], ctx["usuario"], ctx["gps_regiao"])
 exibir_banner_anuncio_topo()
 renderizar_barra_navegacao()
 
+renderizar_topo_nubank(ctx["nome"], ctx["usuario"], ctx["gps_regiao"])
+exibir_banner_anuncio_topo()
+renderizar_barra_navegacao()
+
 if msg := st.session_state.pop("msg_sucesso", None):
     st.success(msg)
 if msg_lim := st.session_state.pop("msg_limite_alerta", None):
