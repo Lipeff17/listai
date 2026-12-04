@@ -2092,12 +2092,13 @@ ctx = {
     "admins": obter_usuarios_admin(),
 }
 
-renderizar_topo_nubank(ctx["nome"], ctx["usuario"], ctx["gps_regiao"])
-exibir_banner_anuncio_topo()
-renderizar_barra_navegacao()
+if st.query_params.get("app") == "playstore":
+    st.session_state["eh_app_android"] = True
+eh_app_android = bool(st.session_state.get("eh_app_android", False))
 
 renderizar_topo_nubank(ctx["nome"], ctx["usuario"], ctx["gps_regiao"])
-exibir_banner_anuncio_topo()
+if not eh_app_android:
+    exibir_banner_anuncio_topo()
 renderizar_barra_navegacao()
 
 if msg := st.session_state.pop("msg_sucesso", None):
@@ -2115,8 +2116,5 @@ if msg_lim := st.session_state.pop("msg_limite_alerta", None):
     PAGINA_PERFIL: pagina_perfil,
 }[st.session_state["pagina_atual"]](ctx)
 
-if st.query_params.get("app") == "playstore":
-    st.session_state["eh_app_android"] = True
-
-if not st.session_state.get("eh_app_android", False):
+if not eh_app_android:
     exibir_rodape_anuncio(ctx["gps_regiao"])
