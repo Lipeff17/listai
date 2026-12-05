@@ -968,7 +968,7 @@ def _renderizar_botoes_compartilhar_lista(texto_msg, key_suffix, tem_codigo=Fals
         texto_btn = "📲 Enviar Lista + Código no WhatsApp" if tem_codigo else "📲 Enviar Lista no WhatsApp"
     wa_url = f"https://api.whatsapp.com/send?text={urllib.parse.quote(texto_msg)}"
     st.markdown(
-        f'<a href="{html.escape(wa_url)}" target="_top" style="display:flex;align-items:center;justify-content:center;gap:0.45rem;width:100%;box-sizing:border-box;text-decoration:none;background:linear-gradient(125deg,#16A34A 0%,#15803D 100%);color:#FFFFFF;border-radius:13px;padding:0.62rem 1rem;font-size:0.90rem;font-weight:800;text-align:center;box-shadow:0 5px 14px rgba(22,163,74,0.24);margin:0.35rem 0;">{html.escape(texto_btn)}</a>',
+        f'<a href="{html.escape(wa_url)}" target="_blank" rel="noopener noreferrer" style="display:flex;align-items:center;justify-content:center;gap:0.45rem;width:100%;box-sizing:border-box;text-decoration:none;background:linear-gradient(125deg,#16A34A 0%,#15803D 100%);color:#FFFFFF;border-radius:13px;padding:0.62rem 1rem;font-size:0.90rem;font-weight:800;text-align:center;box-shadow:0 5px 14px rgba(22,163,74,0.24);margin:0.35rem 0;">{html.escape(texto_btn)}</a>',
         unsafe_allow_html=True,
     )
     txt_js = json.dumps(texto_msg)
