@@ -20,6 +20,8 @@ from config import (
     obter_http_session,
     preparar_imagem_base,
     salvar_json,
+    sb_req,
+    supabase_ativo,
 )
 
 ARQUIVO_EAN_APRENDIDOS = "codigos_ean_aprendidos.json"
@@ -461,6 +463,57 @@ def _obter_cache_ean():
     return dados if isinstance(dados, dict) else {}
 
 
+def _buscar_ean_supabase(cod):
+    if not supabase_ativo():
+        return None
+    try:
+        rows = sb_req("GET", "codigos_ean", params={"codigo": f"eq.{cod}", "select": "codigo,produto,categoria,fonte", "limit": "1"}) or []
+        if rows and str(rows[0].get("produto") or "").strip():
+            return {
+                "codigo": str(rows[0]["codigo"]),
+                "produto": str(rows[0]["produto"]).strip(),
+                "categoria": str(rows[0].get("categoria") or "Outros"),
+                "fonte": str(rows[0].get("fonte") or "Comunidade"),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def _salvar_ean_supabase(res):
+    if not supabase_ativo() or not res or not res.get("produto"):
+        return
+    try:
+        sb_req(
+            "POST",
+            "codigos_ean",
+            params={"on_conflict": "codigo"},
+            json_data={
+                "codigo": str(res["codigo"]),
+                "produto": str(res["produto"]),
+                "categoria": str(res.get("categoria") or "Outros"),
+                "fonte": str(res.get("fonte") or "Memorizado"),
+            },
+            extra_headers={"Prefer": "resolution=merge-duplicates"},
+        )
+    except Exception:
+        pass
+
+
+def _registrar_ean_cache(res):
+    if not res or not res.get("codigo") or not res.get("produto"):
+        return res
+    cod = str(res["codigo"])
+    cache = _obter_cache_ean()
+    cache[cod] = res
+    try:
+        salvar_json(ARQUIVO_EAN_APRENDIDOS, cache)
+    except Exception:
+        pass
+    _salvar_ean_supabase(res)
+    return res
+
+
 def memorizar_produto_ean(codigo, nome_produto, api_key=""):
     cod = re.sub(r"\D", "", str(codigo or ""))
     nome_ok = str(nome_produto or "").strip()
@@ -472,13 +525,7 @@ def memorizar_produto_ean(codigo, nome_produto, api_key=""):
         "categoria": identificar_categoria(nome_ok, api_key),
         "fonte": "Memorizado",
     }
-    cache = _obter_cache_ean()
-    cache[cod] = res
-    try:
-        salvar_json(ARQUIVO_EAN_APRENDIDOS, cache)
-    except Exception:
-        pass
-    return res
+    return _registrar_ean_cache(res)
 
 
 def _buscar_ean_web_gratuita(cod, api_key=""):
@@ -566,7 +613,12 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
     if cod in cache and isinstance(cache[cod], dict) and cache[cod].get("produto"):
         return cache[cod]
 
+    if res_sb := _buscar_ean_supabase(cod):
+        cache[cod] = res_sb
+        return res_sb
+
     http = obter_http_session()
+    off_headers = {"User-Agent": "ListaiApp/2.0 (Android; contato@listai.app)"}
 
     if cosmos_token := ler_segredo("COSMOS_TOKEN"):
         cosmos_ua = ler_segredo("COSMOS_USER_AGENT") or "Cosmos-API-Request"
@@ -582,9 +634,7 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
                 marca = str((dc.get("brand") or {}).get("name") or "").strip()
                 if desc:
                     nome_ok = _formatar_nome_produto(_montar_nome_produto_ean(desc, marca))
-                    res = {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Cosmos"}
-                    cache[cod] = res
-                    return res
+                    return _registrar_ean_cache({"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "Cosmos"})
         except Exception:
             pass
 
@@ -595,27 +645,35 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
         "https://world.openbeautyfacts.org",
         "https://world.openpetfoodfacts.org",
     )
+    campos_off = "product_name_pt,product_name,generic_name_pt,generic_name,abbreviated_product_name,brands,quantity"
     for dom in dominios:
-        try:
-            resp = http.get(
-                f"{dom}/api/v2/product/{cod}.json",
-                params={"fields": "product_name,product_name_pt,brands,quantity"},
-                timeout=5,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                if data.get("status") == 1 and isinstance(data.get("product"), dict):
-                    p = data["product"]
-                    nome = str(p.get("product_name_pt") or p.get("product_name") or "").strip()
-                    marca = str(p.get("brands") or "").split(",")[0].strip()
-                    qtd = str(p.get("quantity") or "").strip()
-                    if nome:
-                        nome_ok = _formatar_nome_produto(_montar_nome_produto_ean(nome, marca, qtd))
-                        res = {"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "OpenFoodFacts"}
-                        cache[cod] = res
-                        return res
-        except Exception:
-            continue
+        for ver in ("v2", "v0"):
+            try:
+                resp = http.get(
+                    f"{dom}/api/{ver}/product/{cod}.json",
+                    params={"fields": campos_off} if ver == "v2" else None,
+                    headers=off_headers,
+                    timeout=5,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if data.get("status") == 1 and isinstance(data.get("product"), dict):
+                        p = data["product"]
+                        nome = str(
+                            p.get("product_name_pt")
+                            or p.get("product_name")
+                            or p.get("abbreviated_product_name")
+                            or p.get("generic_name_pt")
+                            or p.get("generic_name")
+                            or ""
+                        ).strip()
+                        marca = str(p.get("brands") or "").split(",")[0].strip()
+                        qtd = str(p.get("quantity") or "").strip()
+                        if nome:
+                            nome_ok = _formatar_nome_produto(_montar_nome_produto_ean(nome, marca, qtd))
+                            return _registrar_ean_cache({"codigo": cod, "produto": nome_ok, "categoria": identificar_categoria(nome_ok, api_key), "fonte": "OpenFoodFacts"})
+            except Exception:
+                continue
 
     try:
         r_upc = http.get("https://api.upcitemdb.com/prod/trial/lookup", params={"upc": cod}, timeout=5)
@@ -623,49 +681,12 @@ def consultar_produto_por_codigo_barras(codigo, api_key="", nome_embalagem=""):
             itens_u = r_upc.json().get("items") or []
             if itens_u and itens_u[0].get("title"):
                 nome_u = _formatar_nome_produto(itens_u[0]["title"])
-                res = {"codigo": cod, "produto": nome_u, "categoria": identificar_categoria(nome_u, api_key), "fonte": "UPCitemdb"}
-                cache[cod] = res
-                return res
+                return _registrar_ean_cache({"codigo": cod, "produto": nome_u, "categoria": identificar_categoria(nome_u, api_key), "fonte": "UPCitemdb"})
     except Exception:
         pass
 
     if nome_web := _buscar_ean_web_gratuita(cod, api_key):
-        res = {"codigo": cod, "produto": nome_web, "categoria": identificar_categoria(nome_web, api_key), "fonte": "Web"}
-        cache[cod] = res
-        return res
-
-    if api_key:
-        try:
-            from google.genai import types
-            resp_ia = obter_gemini_client(api_key).models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=(
-                    f"Qual é o produto vendido no Brasil com código de barras EAN/GTIN {cod}? "
-                    f"Responda APENAS com o nome curto do produto (produto, marca e peso/volume). "
-                    f"Se não tiver certeza absoluta, responda apenas: NAO_ENCONTRADO"
-                ),
-                config=types.GenerateContentConfig(
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                    temperature=0.1,
-                ),
-            )
-            txt_ia = str(getattr(resp_ia, "text", "") or "").strip().splitlines()[0]
-            txt_ia = re.sub(r"^(produto|nome)\s*:\s*", "", txt_ia, flags=re.IGNORECASE).strip(" .\"'*`")
-            txt_norm = normalizar_texto(txt_ia)
-            if (
-                txt_ia
-                and "nao_encontrado" not in txt_norm
-                and "nao encontrad" not in txt_norm
-                and "nao sei" not in txt_norm
-                and 4 <= len(txt_ia) <= 100
-                and cod not in txt_ia
-            ):
-                nome_g = _formatar_nome_produto(txt_ia)
-                res = {"codigo": cod, "produto": nome_g, "categoria": identificar_categoria(nome_g, api_key), "fonte": "GoogleSearch"}
-                cache[cod] = res
-                return res
-        except Exception:
-            pass
+        return _registrar_ean_cache({"codigo": cod, "produto": nome_web, "categoria": identificar_categoria(nome_web, api_key), "fonte": "Web"})
 
     if nome_embalagem and len(nome_embalagem.strip()) >= 3:
         nome_ok = _formatar_nome_produto(nome_embalagem)
@@ -1256,7 +1277,7 @@ def _processar_leitura_automatica_pix(valor, api_key, versao):
         st.session_state["ean_para_aprender"] = cod_limpo
 
 
-def renderizar_leitor_pix(api_key, merc_atual, versao):
+def renderizar_leitor_pix(api_key, merc_atual, versao, travar_mercado=True):
     """Renderiza o leitor estilo Pix (Câmera traseira automática, Galeria, Código de Barras e NFC-e)."""
     lidos_foto = st.session_state.get("itens_foto_lidos")
     with st.expander("📷 Leitor estilo Pix (Código de Barras, Nota ou NFC-e)", expanded=bool(lidos_foto)):
@@ -1354,7 +1375,7 @@ def renderizar_leitor_pix(api_key, merc_atual, versao):
 
             if ean_pend := st.session_state.get("ean_para_aprender"):
                 with st.container(border=True):
-                    st.info(f"🏷️ Código **{ean_pend}** lido! Não encontrei esse item na base — digite o nome uma vez para eu memorizar:")
+                    st.info(f"🏷️ Código **{ean_pend}** lido! Não encontrei esse item na base — digite o nome uma vez para memorizar no banco:")
                     nome_mem = st.text_input("Nome do produto", placeholder="Ex: Arroz Kika 5kg", key=f"ean_mem_in_{versao}_{ean_pend}")
                     if st.button("✅ Usar e memorizar código", type="primary", use_container_width=True, key=f"btn_mem_{versao}_{ean_pend}"):
                         if len(nome_mem.strip()) < 2:
@@ -1364,9 +1385,13 @@ def renderizar_leitor_pix(api_key, merc_atual, versao):
             return None
 
         # --- Revisão e Edição dos Itens Lidos (Etiqueta / Cupom com preço) ---
-        merc_padrao = lidos_foto.get("supermercado") or merc_atual or "Supermercado"
         st.success(f"📸 **{len(lidos_foto['itens'])} item(ns)** identificado(s)! Confira abaixo antes de salvar:")
-        merc_edit = st.text_input("🏪 Supermercado", value=merc_padrao, key=f"pix_merc_ed_{versao}").strip() or merc_atual or "Supermercado"
+        if travar_mercado and merc_atual:
+            merc_edit = merc_atual
+            st.info(f"🔒 Os itens serão salvos em **{merc_edit}** *(finalize a compra atual para trocar de supermercado)*.")
+        else:
+            merc_padrao = merc_atual or lidos_foto.get("supermercado") or "Supermercado"
+            merc_edit = st.text_input("🏪 Supermercado", value=merc_padrao, key=f"pix_merc_ed_{versao}").strip() or merc_padrao
 
         selecionados = []
         editar_inline = len(lidos_foto["itens"]) <= 3

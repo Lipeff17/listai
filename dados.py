@@ -241,6 +241,7 @@ def excluir_conta_usuario(usuario):
         "_ss_foto_b64", "_ss_foto_owner",
         "_ss_compras_df", "_ss_compras_proc", "_ss_compras_owner",
         "_ss_pre_lista_df", "_ss_pre_lista_owner",
+        "_checklist_reabertos", "_checklist_reabertos_owner",
     ):
         st.session_state.pop(k, None)
 
@@ -525,7 +526,7 @@ def selecionar_anuncio_inteligente(regiao_usuario, pagina_atual):
     pesos_cat = {}
     df_pre_ss = st.session_state.get("_ss_pre_lista_df")
     if isinstance(df_pre_ss, pd.DataFrame) and not df_pre_ss.empty:
-        pend = df_pre_ss[~df_pre_ss["Comprado"]] if "Comprado" in df_pre_ss else df_pre_ss
+        pend = df_pre_ss[~df_pre_ss["Comprado"].fillna(False).astype(bool)] if "Comprado" in df_pre_ss else df_pre_ss
         for cat in pend["Categoria"].dropna().tolist():
             pesos_cat[str(cat)] = pesos_cat.get(str(cat), 0) + 3
 
@@ -892,6 +893,39 @@ def obter_gasto_mes_atual(usuario, mes_ref):
     return 0.0 if df_v.empty else float(df_v.loc[df_v["Mês"] == mes_ref, "Total"].sum())
 
 
+def obter_ids_compra_mercado_dia(df_c, mercado, data_ref=None):
+    if df_c is None or df_c.empty:
+        return []
+    dt_iso = (data_ref or date.today()).isoformat()
+    m_norm = normalizar_texto(mercado)
+    if not m_norm:
+        return []
+    mask = (df_c["Data"].astype(str).str[:10] == dt_iso) & (df_c["Supermercado"].map(normalizar_texto) == m_norm)
+    return df_c.index[mask].tolist()
+
+
+def obter_resumo_ultima_compra_hoje(df_c, data_ref=None):
+    if df_c is None or df_c.empty:
+        return None
+    dt_iso = (data_ref or date.today()).isoformat()
+    df_hoje = df_c[df_c["Data"].astype(str).str[:10] == dt_iso]
+    if df_hoje.empty:
+        return None
+    ultimo = df_hoje.iloc[-1]
+    merc = str(ultimo.get("Supermercado") or "").strip()
+    reg = str(ultimo.get("Região") or "").strip()
+    if not merc:
+        return None
+    sub = df_hoje[df_hoje["Supermercado"].map(normalizar_texto) == normalizar_texto(merc)]
+    return {
+        "mercado": merc,
+        "regiao": reg,
+        "ids": sub.index.tolist(),
+        "qtd": len(sub),
+        "total": float(sub["Total"].sum()),
+    }
+
+
 def salvar_compra_usuario(usuario, nova_df):
     df_at = carregar_dados(usuario)
     if supabase_ativo():
@@ -1004,32 +1038,45 @@ def limpar_comunidade():
     carregar_comunidade_ordenada.clear()
 
 
+def _garantir_df_pre_lista(df):
+    if df is None or df.empty:
+        out = pd.DataFrame(columns=COLUNAS_PRE_LISTA)
+        out["Quantidade"] = pd.Series(dtype="int64")
+        out["Comprado"] = pd.Series(dtype="bool")
+        return out
+    out = df[COLUNAS_PRE_LISTA].copy()
+    out["ID"] = out["ID"].astype(str)
+    out["Produto"] = out["Produto"].fillna("").astype(str)
+    out["Categoria"] = out["Categoria"].fillna("Outros").astype(str)
+    out["Quantidade"] = pd.to_numeric(out["Quantidade"], errors="coerce").fillna(1).astype(int)
+    out["Comprado"] = out["Comprado"].fillna(False).astype(bool)
+    return out
+
+
 def carregar_pre_lista(dono_lista):
     if st.session_state.get("_ss_pre_lista_owner") == dono_lista and isinstance(st.session_state.get("_ss_pre_lista_df"), pd.DataFrame):
-        return st.session_state["_ss_pre_lista_df"]
+        return _garantir_df_pre_lista(st.session_state["_ss_pre_lista_df"])
 
     if supabase_ativo():
         rows = sb_req("GET", "pre_lista", params={"usuario": f"eq.{dono_lista}", "select": "id,produto,quantidade,categoria,comprado", "order": "criado_em.asc"}) or []
         if not rows:
-            df = pd.DataFrame(columns=COLUNAS_PRE_LISTA)
+            df = _garantir_df_pre_lista(None)
         else:
-            df = pd.DataFrame([{
+            df = _garantir_df_pre_lista(pd.DataFrame([{
                 "ID": str(r["id"]), "Produto": r.get("produto", ""), "Quantidade": int(r.get("quantidade") or 1),
                 "Categoria": r.get("categoria") or "Outros", "Comprado": bool(r.get("comprado") or False),
-            } for r in rows])[COLUNAS_PRE_LISTA]
+            } for r in rows]))
     else:
         caminho = obter_arquivo_usuario(dono_lista, "pre_lista.csv")
         if not (os.path.exists(caminho) and os.path.getsize(caminho) > 0):
-            df = pd.DataFrame(columns=COLUNAS_PRE_LISTA)
+            df = _garantir_df_pre_lista(None)
         else:
             df = pd.read_csv(caminho)
             for col in COLUNAS_PRE_LISTA:
                 if col not in df.columns:
                     df[col] = 1 if col == "Quantidade" else (False if col == "Comprado" else ([str(uuid.uuid4()) for _ in range(len(df))] if col == "ID" else ""))
-            df = df[COLUNAS_PRE_LISTA]
-            df["Quantidade"] = pd.to_numeric(df["Quantidade"], errors="coerce").fillna(1).astype(int)
             df["Comprado"] = df["Comprado"].map(lambda v: str(v).strip().lower() in ("true", "1", "sim"))
-            df["ID"] = df["ID"].astype(str)
+            df = _garantir_df_pre_lista(df)
 
     st.session_state["_ss_pre_lista_df"] = df
     st.session_state["_ss_pre_lista_owner"] = dono_lista
@@ -1046,7 +1093,8 @@ def adicionar_itens_pre_lista(texto, qtd, api_key, dono_lista):
         payload = [{"id": r["ID"], "usuario": dono_lista, "produto": r["Produto"], "quantidade": r["Quantidade"], "categoria": r["Categoria"], "comprado": False} for r in novos_regs]
         sb_req("POST", "pre_lista", json_data=payload)
     df_atual = carregar_pre_lista(dono_lista)
-    df_novo = pd.concat([df_atual, pd.DataFrame(novos_regs, columns=COLUNAS_PRE_LISTA)], ignore_index=True)[COLUNAS_PRE_LISTA]
+    df_add = _garantir_df_pre_lista(pd.DataFrame(novos_regs, columns=COLUNAS_PRE_LISTA))
+    df_novo = _garantir_df_pre_lista(pd.concat([df_atual, df_add], ignore_index=True) if not df_atual.empty else df_add)
     st.session_state["_ss_pre_lista_df"] = df_novo
     if not supabase_ativo():
         df_novo.to_csv(obter_arquivo_usuario(dono_lista, "pre_lista.csv"), index=False)
@@ -1055,7 +1103,10 @@ def adicionar_itens_pre_lista(texto, qtd, api_key, dono_lista):
 
 def copiar_itens_para_familia(usuario, dono_destino):
     df_orig = carregar_pre_lista(usuario)
-    df_pend = df_orig[~df_orig["Comprado"]] if not df_orig.empty else df_orig
+    if df_orig.empty:
+        return 0
+    mask_pend = ~df_orig["Comprado"].fillna(False).astype(bool)
+    df_pend = df_orig[mask_pend]
     if df_pend.empty:
         return 0
     novos_regs = [{"ID": str(uuid.uuid4()), "Produto": r["Produto"], "Quantidade": max(1, int(r["Quantidade"])), "Categoria": r["Categoria"] or "Outros", "Comprado": False} for r in df_pend.to_dict("records")]
@@ -1064,8 +1115,11 @@ def copiar_itens_para_familia(usuario, dono_destino):
         sb_req("POST", "pre_lista", json_data=payload)
     else:
         df_dest = carregar_pre_lista(dono_destino)
-        df_novo = pd.concat([df_dest, pd.DataFrame(novos_regs, columns=COLUNAS_PRE_LISTA)], ignore_index=True)[COLUNAS_PRE_LISTA]
+        df_add = _garantir_df_pre_lista(pd.DataFrame(novos_regs, columns=COLUNAS_PRE_LISTA))
+        df_novo = _garantir_df_pre_lista(pd.concat([df_dest, df_add], ignore_index=True) if not df_dest.empty else df_add)
         df_novo.to_csv(obter_arquivo_usuario(dono_destino, "pre_lista.csv"), index=False)
+    st.session_state.pop("_ss_pre_lista_df", None)
+    st.session_state.pop("_ss_pre_lista_owner", None)
     return len(novos_regs)
 
 
@@ -1077,6 +1131,7 @@ def atualizar_item_pre_lista(dono_lista, item_id, **campos):
     mask = df_pre["ID"] == str(item_id)
     for k, v in campos.items():
         df_pre.loc[mask, k] = v
+    df_pre = _garantir_df_pre_lista(df_pre)
     st.session_state["_ss_pre_lista_df"] = df_pre
     if not supabase_ativo():
         df_pre[COLUNAS_PRE_LISTA].to_csv(obter_arquivo_usuario(dono_lista, "pre_lista.csv"), index=False)
@@ -1098,19 +1153,69 @@ def remover_pre_lista(dono_lista, item_id=None, apenas_marcados=False, tudo=Fals
     if tudo:
         if not supabase_ativo() and os.path.exists(cp):
             os.remove(cp)
-        st.session_state["_ss_pre_lista_df"] = pd.DataFrame(columns=COLUNAS_PRE_LISTA)
+        st.session_state["_ss_pre_lista_df"] = _garantir_df_pre_lista(None)
     else:
         df_pre = carregar_pre_lista(dono_lista)
         if apenas_marcados:
-            df_novo = df_pre[(~df_pre["Comprado"]) & (~df_pre["ID"].astype(str).isin(extras))].reset_index(drop=True)
+            mask_keep = (~df_pre["Comprado"].fillna(False).astype(bool)) & (~df_pre["ID"].astype(str).isin(extras))
+            df_novo = _garantir_df_pre_lista(df_pre[mask_keep].reset_index(drop=True))
         else:
-            df_novo = df_pre[df_pre["ID"] != str(item_id)].reset_index(drop=True)
+            df_novo = _garantir_df_pre_lista(df_pre[df_pre["ID"] != str(item_id)].reset_index(drop=True))
         st.session_state["_ss_pre_lista_df"] = df_novo
         if not supabase_ativo():
             df_novo[COLUNAS_PRE_LISTA].to_csv(cp, index=False)
 
 
-# --- OK Automático da Lista pela Compra do Mês ---
+# --- OK Automático & Retorno do Checklist ---
+def obter_ids_reabertos_checklist(dono_lista):
+    if st.session_state.get("_checklist_reabertos_owner") == dono_lista and isinstance(st.session_state.get("_checklist_reabertos"), set):
+        return st.session_state["_checklist_reabertos"]
+    dados = ler_json(obter_arquivo_usuario(dono_lista, "reabertos.json"), list)
+    ids = {str(x) for x in dados if str(x).strip()} if isinstance(dados, list) else set()
+    st.session_state["_checklist_reabertos"] = ids
+    st.session_state["_checklist_reabertos_owner"] = dono_lista
+    return ids
+
+
+def definir_item_reaberto_checklist(dono_lista, item_id, reaberto=True):
+    ids = set(obter_ids_reabertos_checklist(dono_lista))
+    iid = str(item_id)
+    if reaberto:
+        ids.add(iid)
+    else:
+        ids.discard(iid)
+    st.session_state["_checklist_reabertos"] = ids
+    st.session_state["_checklist_reabertos_owner"] = dono_lista
+    try:
+        salvar_json(obter_arquivo_usuario(dono_lista, "reabertos.json"), sorted(ids))
+    except Exception:
+        pass
+    return ids
+
+
+def retornar_checklist_para_pendente(dono_lista):
+    df_pre = carregar_pre_lista(dono_lista)
+    if df_pre.empty:
+        return 0
+    if supabase_ativo():
+        sb_req("PATCH", "pre_lista", params={"usuario": f"eq.{dono_lista}"}, json_data={"comprado": False})
+    df_novo = df_pre.copy()
+    df_novo["Comprado"] = False
+    df_novo = _garantir_df_pre_lista(df_novo)
+    st.session_state["_ss_pre_lista_df"] = df_novo
+    if not supabase_ativo():
+        df_novo[COLUNAS_PRE_LISTA].to_csv(obter_arquivo_usuario(dono_lista, "pre_lista.csv"), index=False)
+
+    todos_ids = {str(x) for x in df_novo["ID"].tolist() if str(x).strip()}
+    st.session_state["_checklist_reabertos"] = todos_ids
+    st.session_state["_checklist_reabertos_owner"] = dono_lista
+    try:
+        salvar_json(obter_arquivo_usuario(dono_lista, "reabertos.json"), sorted(todos_ids))
+    except Exception:
+        pass
+    return len(df_novo)
+
+
 def casar_produto_lista_com_compra(nome_lista, nome_compra):
     it_n = normalizar_texto(nome_lista)
     cp_n = normalizar_texto(nome_compra)
@@ -1124,18 +1229,19 @@ def casar_produto_lista_com_compra(nome_lista, nome_compra):
     return bool(tokens_it and all(re.search(rf"\b{re.escape(t)}\b", cp_n) for t in tokens_it))
 
 
-def localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_ref):
+def localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_ref, ids_reabertos=None):
     if df_pre is None or df_pre.empty or df_v is None or df_v.empty or "Mês" not in df_v.columns:
         return {}
     df_mes = df_v[df_v["Mês"] == mes_ref]
     if df_mes.empty:
         return {}
+    reabertos = {str(x) for x in (ids_reabertos or set())}
     compras_mes = df_mes.iloc[::-1].to_dict("records")
     encontrados = {}
     for row in df_pre.to_dict("records"):
         iid = str(row.get("ID") or "")
         nome_l = str(row.get("Produto") or "").strip()
-        if not iid or not nome_l:
+        if not iid or not nome_l or iid in reabertos:
             continue
         for comp in compras_mes:
             nome_c = str(comp.get("Produto") or "").strip()
@@ -1161,13 +1267,16 @@ def sincronizar_compra_na_lista(dono_lista, produtos_comprados, data_compra=None
     df_pre = carregar_pre_lista(dono_lista)
     if df_pre.empty:
         return []
+    reabertos = obter_ids_reabertos_checklist(dono_lista)
     marcados = []
     for r in df_pre.to_dict("records"):
-        if bool(r.get("Comprado")):
-            continue
         iid = str(r.get("ID") or "")
         nome_l = str(r.get("Produto") or "").strip()
-        if iid and nome_l and any(casar_produto_lista_com_compra(nome_l, p) for p in produtos_comprados):
+        ja_ok = bool(r.get("Comprado")) and iid not in reabertos
+        if ja_ok or not iid or not nome_l:
+            continue
+        if any(casar_produto_lista_com_compra(nome_l, p) for p in produtos_comprados):
+            definir_item_reaberto_checklist(dono_lista, iid, reaberto=False)
             atualizar_item_pre_lista(dono_lista, iid, Comprado=True)
             marcados.append(nome_l)
     return marcados
@@ -1438,7 +1547,8 @@ def detectar_alertas_oferta(usuario, df_com, regiao_alvo="", favoritos=None):
 
     df_pre = carregar_pre_lista(obter_dono_lista(usuario))
     if not df_pre.empty:
-        for p in df_pre[~df_pre["Comprado"]]["Produto"].dropna().tolist():
+        mask_pend = ~df_pre["Comprado"].fillna(False).astype(bool)
+        for p in df_pre[mask_pend]["Produto"].dropna().tolist():
             pn = normalizar_texto(p)
             if pn and pn not in vistos_t:
                 vistos_t.add(pn)

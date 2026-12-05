@@ -64,11 +64,37 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid
 }
 
 /* Campo de preço limpo no celular (sem botões +/- de R$ 0,01 apertando o valor) */
-.st-key-preco_limpo [data-testid="stNumberInputContainer"] button {
+[class*="st-key-preco_limpo"] [data-testid="stNumberInputContainer"] button {
     display: none !important;
 }
-.st-key-preco_limpo [data-testid="stNumberInputContainer"] input {
+[class*="st-key-preco_limpo"] [data-testid="stNumberInputContainer"] input {
     padding-right: 0.75rem !important;
+}
+
+/* Mercado travado durante compra ativa */
+.listai-lock-merc {
+    background: linear-gradient(135deg, rgba(217, 30, 42, 0.06) 0%, #FFFFFF 52%, rgba(11, 78, 162, 0.08) 100%);
+    border: 1px solid #DBEAFE;
+    border-radius: 14px;
+    padding: 0.58rem 0.85rem;
+    margin-bottom: 0.65rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+.listai-lock-merc-nome { font-size: 0.92rem; font-weight: 800; color: #0F172A; }
+.listai-lock-merc-sub { font-size: 0.74rem; color: #64748B; }
+.listai-lock-pill {
+    background: #EFF6FF;
+    color: #0B4EA2;
+    border: 1px solid #BFDBFE;
+    font-size: 0.70rem;
+    font-weight: 800;
+    padding: 0.16rem 0.55rem;
+    border-radius: 999px;
+    white-space: nowrap;
 }
 
 /* Topo Moderno com Mescla Fluida de Vermelho e Azul */
@@ -172,6 +198,7 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid
 .st-key-add_lista_row [data-testid="stHorizontalBlock"],
 .st-key-lista_chk_box [data-testid="stHorizontalBlock"], [class*="st-key-compra_grp_"] [data-testid="stHorizontalBlock"],
 [class*="st-key-edit_qp_"] [data-testid="stHorizontalBlock"], [class*="st-key-edit_btns_"] [data-testid="stHorizontalBlock"],
+[class*="st-key-kpi_3cols"] [data-testid="stHorizontalBlock"],
 .st-key-foto_btns_row [data-testid="stHorizontalBlock"], .st-key-foto_pos_row [data-testid="stHorizontalBlock"],
 [class*="st-key-mkt_card_"] [data-testid="stHorizontalBlock"], .st-key-fam_bar [data-testid="stHorizontalBlock"],
 [class*="st-key-adm_ad_row_"] [data-testid="stHorizontalBlock"] {
@@ -189,7 +216,8 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid
     font-size: 0.78rem !important; padding: 0.36rem 0.2rem !important; white-space: nowrap !important;
 }
 [class*="st-key-kpi_4cols"] [data-testid="stHorizontalBlock"] { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 0.5rem !important; width: 100% !important; }
-[class*="st-key-kpi_3cols"] [data-testid="stHorizontalBlock"] { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 0.5rem !important; width: 100% !important; }
+[class*="st-key-kpi_3cols"] [data-testid="stHorizontalBlock"] { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 0.4rem !important; width: 100% !important; }
+[class*="st-key-kpi_3cols"] .stButton > button { font-size: 0.76rem !important; padding: 0.42rem 0.2rem !important; white-space: nowrap !important; }
 [class*="st-key-mkt_card_"] [data-testid="stHorizontalBlock"] { grid-template-columns: minmax(0, 1fr) auto !important; align-items: center !important; }
 [class*="st-key-kpi_2cols"] [data-testid="stColumn"], [class*="st-key-kpi_3cols"] [data-testid="stColumn"],
 [class*="st-key-kpi_4cols"] [data-testid="stColumn"], .st-key-row_qtd_preco [data-testid="stColumn"],
@@ -585,7 +613,7 @@ def obter_http_session():
     import requests
     sess = requests.Session()
     sess.headers.update({
-        "User-Agent": "ListaiApp/1.0 (https://listai.streamlit.app)",
+        "User-Agent": "ListaiApp/2.0 (https://listai.streamlit.app)",
         "Accept": "application/json",
     })
     return sess
@@ -736,12 +764,13 @@ def limpar_estado_editor_foto():
 def limpar_estado_usuario(incluir_auth=False):
     chaves = {
         "aviso_voz", "aviso_voz_erro", "aviso_barcode", "ultimo_audio_hash", "ultimo_cupom_hash", "itens_foto_lidos",
-        "msg_sucesso", "msg_foto_erro", "msg_limite_alerta", "gps_ultima_leitura", "gps_coords",
+        "ean_para_aprender", "msg_sucesso", "msg_foto_erro", "msg_limite_alerta", "gps_ultima_leitura", "gps_coords",
         "gps_regiao", "gps_mercados", "gps_detalhes", "gps_raio_atual", "gps_usuario_owner",
         "sel_reg_compra", "sel_merc_compra", "regiao_para_selecionar", "merc_para_selecionar",
         "input_nova_regiao", "res_manual", "ultima_foto_hash", "foto_versao", "edit_compra_idx",
-        "edit_hist_idx", "valor_categoria", "compra_ativa", "compra_sessao_ids",
+        "edit_hist_idx", "valor_categoria", "compra_ativa", "compra_sessao_ids", "compra_ativa_merc", "compra_ativa_regiao",
         "mkt_limite_exib", "db_limite_mercs", "leitor_pix_modo", "_voz_v2_last_ts",
+        "_checklist_reabertos", "_checklist_reabertos_owner", "_ss_ean_cache",
         "_ss_perfil", "_ss_perfil_owner", "_ss_compras_df", "_ss_compras_proc",
         "_ss_compras_owner", "_ss_compras_ver", "_ss_compras_proc_ver",
         "_ss_pre_lista_df", "_ss_pre_lista_owner", "_ss_foto_b64", "_ss_foto_owner", "_ss_favoritos",
@@ -751,7 +780,7 @@ def limpar_estado_usuario(incluir_auth=False):
         st.session_state.update({"autenticado": False, "usuario_logado": ""})
         chaves.update({"modo_login", "rec_usuario", "msg_login_ok", "gemini_api_key_usuario", "pagina_atual", "pagina_anterior"})
     for k in list(st.session_state.keys()):
-        if k.startswith(("num_lim_", "chk_bloq_", "up_foto_", "audio_zap_", "voz_gravador_v2_", "up_cupom_", "cam_cupom_", "chk_foto_item_", "nfce_in_", "ean_in_")) or k in chaves:
+        if k.startswith(("num_lim_", "chk_bloq_", "up_foto_", "audio_zap_", "voz_gravador_v2_", "up_cupom_", "cam_cupom_", "chk_foto_item_", "nfce_in_", "ean_in_", "chk_pre_")) or k in chaves:
             st.session_state.pop(k, None)
 
 

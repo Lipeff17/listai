@@ -80,6 +80,7 @@ from dados import (
     copiar_itens_para_familia,
     criar_novo_usuario,
     definir_grupo_lista,
+    definir_item_reaberto_checklist,
     detectar_alertas_oferta,
     excluir_compras_usuario,
     excluir_conta_usuario,
@@ -96,13 +97,17 @@ from dados import (
     obter_dono_lista,
     obter_gasto_mes_atual,
     obter_grupo_lista_atual,
+    obter_ids_compra_mercado_dia,
+    obter_ids_reabertos_checklist,
     obter_perfil_atual,
+    obter_resumo_ultima_compra_hoje,
     processar_leitura_gps,
     registrar_varios_mercados,
     remover_anuncio_admin,
     remover_foto_perfil,
     remover_pre_lista,
     resumir_mercados,
+    retornar_checklist_para_pendente,
     salvar_anuncio_admin,
     salvar_compra_usuario,
     salvar_favoritos,
@@ -237,7 +242,8 @@ def renderizar_botao_gps(usuario_atual, key_prefix="mkt"):
             key=f"btn_gps_v2_{key_prefix}",
             on_coords_change=lambda: None,
         )
-        if coords := getattr(res_gps, "coords", None):
+        coords = getattr(res_gps, "coords", None)
+        if isinstance(coords, dict):
             ts = coords.get("ts")
             if ts and ts != st.session_state.get(f"_gps_v2_ts_{key_prefix}"):
                 st.session_state[f"_gps_v2_ts_{key_prefix}"] = ts
@@ -252,16 +258,51 @@ def renderizar_botao_gps(usuario_atual, key_prefix="mkt"):
         st.warning("Localização indisponível neste navegador.")
 
 
+def _abrir_ou_retomar_compra(usuario_atual, mercado, regiao="", df_c=None):
+    merc_ok = str(mercado or "").strip()
+    reg_ok = str(regiao or "").strip()
+    if (
+        st.session_state.get("compra_ativa")
+        and st.session_state.get("compra_sessao_ids")
+        and st.session_state.get("compra_ativa_merc")
+        and normalizar_texto(st.session_state["compra_ativa_merc"]) != normalizar_texto(merc_ok)
+    ):
+        st.session_state["msg_limite_alerta"] = (
+            f"🔒 Você já tem uma compra em andamento em **{st.session_state['compra_ativa_merc']}**. "
+            f"Finalize essa compra antes de trocar para **{merc_ok}**."
+        )
+        st.session_state.update({"pagina_atual": PAGINAS[0], "rolar_topo": True})
+        st.rerun()
+        return
+
+    if df_c is None:
+        df_c, _ = obter_compras_com_datas(usuario_atual)
+    if reg_ok and reg_ok != "-":
+        registrar_varios_mercados(reg_ok, [merc_ok])
+        st.session_state["regiao_para_selecionar"] = reg_ok
+    ids_hoje = obter_ids_compra_mercado_dia(df_c, merc_ok)
+    st.session_state.update({
+        "merc_para_selecionar": merc_ok,
+        "compra_ativa": True,
+        "compra_ativa_merc": merc_ok,
+        "compra_ativa_regiao": reg_ok if reg_ok and reg_ok != "-" else "",
+        "compra_sessao_ids": ids_hoje,
+        "pagina_atual": PAGINAS[0],
+        "rolar_topo": True,
+    })
+    st.rerun()
+
+
 # --- Tutorial, Termos & Tela de Login ---
 def renderizar_tutorial_app(expandido=False):
     with st.expander("❓ Como usar o Listaí (Tutorial rápido)", expanded=expandido):
         st.markdown(
             """
-* **🛒 Compra:** escolha o mercado, toque em **Iniciar Compra** e lance itens **digitando**, falando no **microfone 🎤** ou usando o **📷 Leitor estilo Pix** *(código de barras, etiqueta, cupom fiscal ou link NFC-e)*.
-* **📝 Lista & OK Automático:** anote o que falta; quando você comprar o item no mês, ele recebe **✅ OK automático** na lista! Divida com a família (`CASA-XXXXXX`) e compare em **1 ou 2 mercados**.
+* **🛒 Compra:** escolha o mercado e toque em **Iniciar Compra** (o mercado fica travado até você finalizar, evitando misturas!). Lance itens digitando, por **voz 🎤** ou pelo **📷 Leitor estilo Pix**.
+* **🔄 Retomar compra:** saiu sem querer ou esqueceu um item? Na tela de Compra ou no Histórico você pode retomar a compra do dia no mesmo mercado.
+* **📝 Lista & Retorno do Checklist:** itens comprados no mês recebem **✅ OK automático**, e você pode desmarcar qualquer item ou usar **🔄 Retornar todos** para uma nova compra.
 * **🏆 Preços & 🔔 Alertas:** marque seus **⭐ Favoritos** e receba alertas automáticos quando estiverem abaixo da média na região.
-* **📊 Gráficos & 📈 Inflação:** acompanhe gastos mensais, limite de orçamento e a **evolução do preço por produto**.
-* **🗺️ Mercados & 💾 Offline:** ative o **GPS** para ver o ranking dos mercados da **sua região**. Em **👤 Perfil**, você também pode baixar ou restaurar um backup completo.
+* **📊 Gráficos & 🗺️ Mercados:** acompanhe gastos mensais, inflação por produto e o ranking dos mercados da **sua região**.
             """.strip()
         )
 
@@ -291,20 +332,22 @@ def exibir_tela_login():
                     u_in = st.text_input("Usuário", placeholder="Seu usuário")
                     s_in = st.text_input("Senha", type="password", placeholder="Sua senha")
                     if st.form_submit_button("Entrar", type="primary", use_container_width=True):
-                        u = u_in.strip().lower()
+                        u = (u_in or "").strip().lower()
+                        s_val = s_in or ""
+                        reg = None
+                        teve_erro = False
                         try:
                             reg = buscar_usuario_unico(u, colunas="usuario,senha_hash,nome")
                         except Exception as erro_sb:
                             st.error(f"⚠️ {erro_sb}")
-                            reg = False
-                        if reg is False:
-                            pass
-                        elif reg is not None and verificar_senha(s_in, reg.get("hash", "")):
-                            st.session_state.update({"autenticado": True, "usuario_logado": u, "nome_usuario": reg.get("nome", u)})
-                            st.session_state.pop("modo_login", None)
-                            st.rerun()
-                        else:
-                            st.error("Usuário ou senha incorretos.")
+                            teve_erro = True
+                        if not teve_erro:
+                            if isinstance(reg, dict) and verificar_senha(s_val, reg.get("hash", "")):
+                                st.session_state.update({"autenticado": True, "usuario_logado": u, "nome_usuario": reg.get("nome", u)})
+                                st.session_state.pop("modo_login", None)
+                                st.rerun()
+                            else:
+                                st.error("Usuário ou senha incorretos.")
 
                 with st.container(key="kpi_2cols_login"):
                     c_esq, c_cad = st.columns(2)
@@ -321,73 +364,78 @@ def exibir_tela_login():
                 with st.form("form_buscar_rec", border=False):
                     rec_in = st.text_input("Digite seu usuário", value=st.session_state.get("rec_usuario", ""), placeholder="Ex: maria")
                     if st.form_submit_button("🔍 Buscar conta", use_container_width=True):
-                        if not (u_limpo := rec_in.strip().lower()):
+                        u_limpo = (rec_in or "").strip().lower()
+                        if not u_limpo:
                             st.warning("Informe seu usuário.")
                         else:
                             st.session_state["rec_usuario"] = u_limpo
                             st.rerun()
 
                 if rec_u := st.session_state.get("rec_usuario"):
+                    reg = None
+                    teve_erro = False
                     try:
                         reg = buscar_usuario_unico(rec_u, colunas="usuario,senha_hash,nome,email,telefone,lembrete,pergunta_seg,resposta_seg_hash")
                     except Exception as erro_sb:
                         st.error(f"⚠️ {erro_sb}")
-                        reg = False
-                    if reg is False:
-                        pass
-                    elif reg is None:
-                        st.error(f"Usuário **@{html.escape(rec_u)}** não encontrado.")
-                    else:
-                        if lembrete := str(reg.get("lembrete", "")).strip():
-                            st.info(f"💡 **Lembrete da sua senha:** {lembrete}")
+                        teve_erro = True
+                    if not teve_erro:
+                        if not isinstance(reg, dict):
+                            st.error(f"Usuário **@{html.escape(rec_u)}** não encontrado.")
                         else:
-                            st.caption("Esta conta não tem um lembrete de senha salvo.")
+                            if lembrete := str(reg.get("lembrete", "")).strip():
+                                st.info(f"💡 **Lembrete da sua senha:** {lembrete}")
+                            else:
+                                st.caption("Esta conta não tem um lembrete de senha salvo.")
 
-                        tel_limpo = re.sub(r"\D", "", str(reg.get("telefone", "")))
-                        metodos = [m for cond, m in [
-                            (bool(reg.get("pergunta_seg") and reg.get("resposta_seg_hash")), "Pergunta secreta"),
-                            (bool(str(reg.get("email", "")).strip()), "E-mail cadastrado"),
-                            (len(tel_limpo) >= 8, "WhatsApp cadastrado"),
-                        ] if cond]
+                            tel_limpo = re.sub(r"\D", "", str(reg.get("telefone", "")))
+                            metodos = [m for cond, m in [
+                                (bool(reg.get("pergunta_seg") and reg.get("resposta_seg_hash")), "Pergunta secreta"),
+                                (bool(str(reg.get("email", "")).strip()), "E-mail cadastrado"),
+                                (len(tel_limpo) >= 8, "WhatsApp cadastrado"),
+                            ] if cond]
 
-                        if not metodos:
-                            st.warning("Esta conta não possui pergunta secreta, e-mail ou WhatsApp cadastrados.")
-                        else:
-                            st.divider()
-                            st.markdown("**🔄 Não lembrou? Redefina sua senha:**")
-                            metodo = st.radio("Confirmar usando:", metodos, horizontal=True, key="rec_metodo_verif") if len(metodos) > 1 else metodos[0]
-                            with st.form("form_redefinir_senha", border=False):
-                                if metodo == "Pergunta secreta":
-                                    st.markdown(f"❓ **{html.escape(reg['pergunta_seg'])}**")
-                                    verif_in = st.text_input("Sua resposta secreta")
-                                elif metodo == "E-mail cadastrado":
-                                    verif_in = st.text_input(f"Confirme o e-mail ({mascarar_email(reg['email'])})")
-                                else:
-                                    verif_in = st.text_input(f"Confirme o WhatsApp ({mascarar_telefone(reg['telefone'])})")
-
-                                ns1, ns2 = st.columns(2)
-                                nova_s = ns1.text_input("Nova senha *", type="password", placeholder="Mín. 8 caracteres")
-                                conf_s = ns2.text_input("Confirmar senha *", type="password", placeholder="Repita a senha")
-                                if st.form_submit_button("✅ Salvar nova senha", type="primary", use_container_width=True):
-                                    ok_v = (
-                                        verificar_senha(normalizar_texto(verif_in), reg["resposta_seg_hash"]) if metodo == "Pergunta secreta"
-                                        else (verif_in.strip().lower() == str(reg.get("email", "")).strip().lower() if metodo == "E-mail cadastrado"
-                                              else re.sub(r"\D", "", verif_in) == tel_limpo)
-                                    )
-                                    if not ok_v:
-                                        st.error("Os dados de confirmação não conferem.")
-                                    elif len(nova_s) < 8:
-                                        st.warning("A nova senha deve ter no mínimo 8 caracteres.")
-                                    elif nova_s != conf_s:
-                                        st.error("As senhas não coincidem.")
+                            if not metodos:
+                                st.warning("Esta conta não possui pergunta secreta, e-mail ou WhatsApp cadastrados.")
+                            else:
+                                st.divider()
+                                st.markdown("**🔄 Não lembrou? Redefina sua senha:**")
+                                metodo = st.radio("Confirmar usando:", metodos, horizontal=True, key="rec_metodo_verif") if len(metodos) > 1 else metodos[0]
+                                with st.form("form_redefinir_senha", border=False):
+                                    if metodo == "Pergunta secreta":
+                                        st.markdown(f"❓ **{html.escape(str(reg['pergunta_seg']))}**")
+                                        verif_in = st.text_input("Sua resposta secreta")
+                                    elif metodo == "E-mail cadastrado":
+                                        verif_in = st.text_input(f"Confirme o e-mail ({mascarar_email(reg['email'])})")
                                     else:
-                                        try:
-                                            atualizar_campos_perfil(rec_u, senha_hash=gerar_hash_senha(nova_s))
-                                            st.session_state.pop("rec_usuario", None)
-                                            st.session_state.update({"modo_login": "entrar", "msg_login_ok": f"Senha de **{rec_u}** redefinida! Já pode entrar."})
-                                            st.rerun()
-                                        except Exception as erro_sb:
-                                            st.error(f"⚠️ {erro_sb}")
+                                        verif_in = st.text_input(f"Confirme o WhatsApp ({mascarar_telefone(reg['telefone'])})")
+
+                                    ns1, ns2 = st.columns(2)
+                                    nova_s = ns1.text_input("Nova senha *", type="password", placeholder="Mín. 8 caracteres")
+                                    conf_s = ns2.text_input("Confirmar senha *", type="password", placeholder="Repita a senha")
+                                    if st.form_submit_button("✅ Salvar nova senha", type="primary", use_container_width=True):
+                                        v_txt = verif_in or ""
+                                        ns_txt = nova_s or ""
+                                        cf_txt = conf_s or ""
+                                        ok_v = (
+                                            verificar_senha(normalizar_texto(v_txt), reg["resposta_seg_hash"]) if metodo == "Pergunta secreta"
+                                            else (v_txt.strip().lower() == str(reg.get("email", "")).strip().lower() if metodo == "E-mail cadastrado"
+                                                  else re.sub(r"\D", "", v_txt) == tel_limpo)
+                                        )
+                                        if not ok_v:
+                                            st.error("Os dados de confirmação não conferem.")
+                                        elif len(ns_txt) < 8:
+                                            st.warning("A nova senha deve ter no mínimo 8 caracteres.")
+                                        elif ns_txt != cf_txt:
+                                            st.error("As senhas não coincidem.")
+                                        else:
+                                            try:
+                                                atualizar_campos_perfil(rec_u, senha_hash=gerar_hash_senha(ns_txt))
+                                                st.session_state.pop("rec_usuario", None)
+                                                st.session_state.update({"modo_login": "entrar", "msg_login_ok": f"Senha de **{rec_u}** redefinida! Já pode entrar."})
+                                                st.rerun()
+                                            except Exception as erro_sb:
+                                                st.error(f"⚠️ {erro_sb}")
 
                 st.divider()
                 if st.button("← Voltar para Entrar", use_container_width=True):
@@ -414,23 +462,34 @@ def exibir_tela_login():
                     aceite_termos = st.checkbox("Li e concordo com os Termos de Uso e Política de Privacidade *", value=False)
 
                     if st.form_submit_button("✅ Criar conta e entrar", type="primary", use_container_width=True):
-                        nome_ok = nome_p.strip()
-                        nl = re.sub(r"[^a-z0-9._-]", "", novo_u.strip().lower())
+                        nome_ok = (nome_p or "").strip()
+                        u_raw = (novo_u or "").strip().lower()
+                        s_raw = nova_s or ""
+                        nl = re.sub(r"[^a-z0-9._-]", "", u_raw)
                         if not aceite_termos:
                             st.warning("Marque que leu e concorda com os Termos de Uso abaixo para criar a conta.")
                         elif len(nome_ok) < 2:
                             st.warning("Digite seu nome completo.")
-                        elif len(nl) < 2 or nl != novo_u.strip().lower():
+                        elif len(nl) < 2 or nl != u_raw:
                             st.warning("Usuário deve ter pelo menos 2 caracteres (letras, números, . _ -).")
-                        elif len(nova_s) < 8:
+                        elif len(s_raw) < 8:
                             st.warning("A senha deve ter pelo menos 8 caracteres.")
                         else:
                             try:
                                 if usuario_ja_existe(nl):
                                     st.error(f"O usuário **@{html.escape(nl)}** já existe. Escolha outro nome de usuário.")
                                 else:
-                                    novo_reg = {"tipo": "senha", "hash": gerar_hash_senha(nova_s), "nome": nome_ok, "email": email_p.strip(), "telefone": tel_p.strip(), "cidade": cid_p.strip(), "lembrete": lemb_p.strip(), "criado_em": date.today().isoformat()}
-                                    if resp_p.strip():
+                                    novo_reg = {
+                                        "tipo": "senha",
+                                        "hash": gerar_hash_senha(s_raw),
+                                        "nome": nome_ok,
+                                        "email": (email_p or "").strip(),
+                                        "telefone": (tel_p or "").strip(),
+                                        "cidade": (cid_p or "").strip(),
+                                        "lembrete": (lemb_p or "").strip(),
+                                        "criado_em": date.today().isoformat(),
+                                    }
+                                    if (resp_p or "").strip():
                                         novo_reg.update({"pergunta_seg": perg_p, "resposta_seg_hash": gerar_hash_senha(normalizar_texto(resp_p))})
                                     criar_novo_usuario(nl, novo_reg)
                                     st.session_state.update({"autenticado": True, "usuario_logado": nl, "nome_usuario": nome_ok, "msg_sucesso": f"Conta criada! Bem-vindo(a), **{nome_ok}**."})
@@ -493,7 +552,7 @@ def exibir_paginas_publicas_loja():
 **Quais dados são excluídos e prazo:**
 * **Excluídos imediata e permanentemente:** conta de acesso (usuário e senha), dados de perfil (nome, e-mail, WhatsApp, cidade, foto de perfil e lembrete/pergunta de segurança), histórico de compras, lista pessoal, favoritos, orçamento mensal e coordenadas de localização GPS.
 * **Prazo de retenção:** **0 dias (exclusão imediata)** — nenhum dado pessoal identificável é mantido após a confirmação.
-* **Dados mantidos sem vínculo pessoal:** preços já compartilhados voluntariamente no Banco de Preços da Comunidade permanecem apenas de forma anônima/agregada, e listas compartilhadas de família (`CASA-XXXXXX`) permanecem acessíveis somente para os demais membros ativos.
+* **Dados mantidos sem vínculo pessoal:** preços já compartilhados no Banco de Preços da Comunidade permanecem apenas de forma anônima/agregada, e listas compartilhadas de família (`CASA-XXXXXX`) permanecem acessíveis somente para os demais membros ativos.
                     """.strip()
                 )
                 st.divider()
@@ -503,15 +562,16 @@ def exibir_paginas_publicas_loja():
                     s_del = st.text_input("Senha", type="password", placeholder="Sua senha")
                     ok_del = st.checkbox("Confirmo que desejo excluir permanentemente minha conta no Listaí e todos os meus dados pessoais", value=False)
                     if st.form_submit_button("🗑️ Excluir conta permanentemente", type="primary", use_container_width=True):
-                        u_limpo = u_del.strip().lower()
+                        u_limpo = (u_del or "").strip().lower()
+                        s_limpa = s_del or ""
                         if not ok_del:
                             st.warning("Marque a caixa de confirmação acima.")
-                        elif not u_limpo or not s_del:
+                        elif not u_limpo or not s_limpa:
                             st.warning("Informe seu usuário e senha.")
                         else:
                             try:
                                 reg = buscar_usuario_unico(u_limpo, colunas="usuario,senha_hash")
-                                if reg is None or not verificar_senha(s_del, reg.get("hash", "")):
+                                if not isinstance(reg, dict) or not verificar_senha(s_limpa, reg.get("hash", "")):
                                     st.error("Usuário ou senha incorretos.")
                                 else:
                                     excluir_conta_usuario(u_limpo)
@@ -538,13 +598,6 @@ def exibir_paginas_publicas_loja():
         if st.button("← Voltar para o Listaí", use_container_width=True):
             st.query_params.clear()
             st.rerun()
-    st.stop()
-
-
-exibir_paginas_publicas_loja()
-
-if not st.session_state.get("autenticado", False):
-    exibir_tela_login()
     st.stop()
 
 
@@ -641,8 +694,9 @@ def renderizar_config_orcamento(usuario, pref):
         novo_lim = st.number_input("Limite de compras no mês (R$)", min_value=0.0, value=float(orc["limite"]), step=50.0, format="%.2f", help="Deixe R$ 0,00 para desativar.", key=f"num_lim_{pref}")
         bloq = st.checkbox("Bloquear novas compras se ultrapassar o limite", value=bool(orc["bloquear"]), key=f"chk_bloq_{pref}")
         if st.form_submit_button("💾 Salvar limite", use_container_width=True):
-            salvar_orcamento_mensal(novo_lim, bloq, usuario)
-            st.session_state["msg_sucesso"] = "Limite mensal desativado." if novo_lim <= 0 else f"Limite mensal salvo: **{formatar_reais(novo_lim)}**."
+            lim_ok = float(novo_lim or 0.0)
+            salvar_orcamento_mensal(lim_ok, bloq, usuario)
+            st.session_state["msg_sucesso"] = "Limite mensal desativado." if lim_ok <= 0 else f"Limite mensal salvo: **{formatar_reais(lim_ok)}**."
             st.rerun()
 
 
@@ -676,27 +730,29 @@ def renderizar_editor_compra(df_c, idx_edit, state_key, usuario):
     with st.form(f"form_edit_{state_key}_{idx_edit}", border=True):
         st.markdown(f"**✏️ Editando:** {html.escape(str(r.get('Produto', '')))}")
         e_prod = st.text_input("Produto", value=str(r.get("Produto", "")))
-        with st.container(key=f"edit_qp_{state_key}"):
+        with st.container(key=f"edit_qp_{state_key}_{idx_edit}"):
             cq, cp = st.columns(2)
             e_qtd = cq.number_input("Qtd", min_value=1, value=max(1, int(float(r.get("Quantidade", 1) or 1))), step=1)
             with cp:
-                with st.container(key="preco_limpo"):
+                with st.container(key=f"preco_limpo_ed_{state_key}_{idx_edit}"):
                     e_preco = st.number_input("Preço (R$)", min_value=0.01, value=max(0.01, float(r.get("Preço Unitário", 1.0) or 1.0)), step=0.01, format="%.2f")
         e_cat = st.selectbox("Categoria", LISTA_CATEGORIAS, index=LISTA_CATEGORIAS.index(cat_at) if cat_at in LISTA_CATEGORIAS else LISTA_CATEGORIAS.index("Outros"))
         e_merc = st.text_input("Supermercado", value=str(r.get("Supermercado", "")))
         e_dt = st.date_input("Data", value=dt_p.date() if pd.notna(dt_p) else date.today(), format="DD/MM/YYYY")
 
-        with st.container(key=f"edit_btns_{state_key}"):
+        with st.container(key=f"edit_btns_{state_key}_{idx_edit}"):
             b1, b2, b3 = st.columns(3)
             salvar = b1.form_submit_button("💾 Salvar", type="primary", use_container_width=True)
             excluir = b2.form_submit_button("🗑️ Excluir", use_container_width=True)
             cancelar = b3.form_submit_button("✖️ Fechar", use_container_width=True)
 
         if salvar:
-            if not (p_ok := e_prod.strip()):
+            p_ok = (e_prod or "").strip()
+            if not p_ok:
                 st.warning("Informe o nome do produto.")
             else:
-                atualizar_compra_usuario(usuario, idx_edit, e_dt.isoformat(), e_merc.strip() or "Não informado", p_ok, e_cat, e_qtd, e_preco)
+                dt_iso = e_dt.isoformat() if isinstance(e_dt, date) else date.today().isoformat()
+                atualizar_compra_usuario(usuario, idx_edit, dt_iso, (e_merc or "").strip() or "Não informado", p_ok, e_cat, int(e_qtd or 1), float(e_preco or 0.01))
                 st.session_state.pop(state_key, None)
                 st.session_state["msg_sucesso"] = f"'{p_ok}' atualizado ({e_cat})!"
                 st.rerun()
@@ -717,12 +773,13 @@ def renderizar_itens_compra_ativa(df_c, usuario, merc_atual, data_atual):
     tot_atual = float(sub_df["Total"].sum()) if not sub_df.empty else 0.0
     qtd_atual = len(sub_df)
     merc_exib = merc_atual.strip() or "Supermercado"
+    dt_obj = data_atual if isinstance(data_atual, date) else date.today()
 
     with st.container(border=True):
         st.markdown(
             f'<div class="listai-compra-banner"><div><div class="listai-compra-eyebrow">🛒 Compra em Andamento</div>'
             f'<div class="listai-compra-merc">🏪 {html.escape(merc_exib)}</div>'
-            f'<div class="listai-compra-data">📅 {data_atual.strftime("%d/%m/%Y")} • {qtd_atual} {"item" if qtd_atual == 1 else "itens"} no carrinho</div></div>'
+            f'<div class="listai-compra-data">📅 {dt_obj.strftime("%d/%m/%Y")} • {qtd_atual} {"item" if qtd_atual == 1 else "itens"} no carrinho</div></div>'
             f'<div class="listai-compra-total-box"><div class="listai-compra-total-lbl">Total desta compra</div>'
             f'<div class="listai-compra-total-val">{formatar_reais(tot_atual)}</div></div></div>',
             unsafe_allow_html=True,
@@ -749,10 +806,11 @@ def renderizar_itens_compra_ativa(df_c, usuario, merc_atual, data_atual):
                         st.rerun()
 
         st.divider()
-        lbl_fin = "✅ Finalizar Compra" if qtd_atual > 0 else "✖️ Sair da Compra"
+        lbl_fin = "✅ Finalizar Compra (liberar troca de mercado)" if qtd_atual > 0 else "✖️ Sair / Trocar Supermercado"
         if st.button(lbl_fin, type="primary" if qtd_atual > 0 else "secondary", use_container_width=True, key="btn_finalizar_compra"):
             st.session_state.update({
-                "compra_ativa": False, "compra_sessao_ids": [], "valor_produto": "",
+                "compra_ativa": False, "compra_ativa_merc": "", "compra_ativa_regiao": "",
+                "compra_sessao_ids": [], "valor_produto": "",
                 "valor_quantidade": 1, "valor_preco": 1.00, "valor_categoria": "✨ Automática", "valor_supermercado": "",
             })
             st.session_state.pop("edit_compra_idx", None)
@@ -760,10 +818,11 @@ def renderizar_itens_compra_ativa(df_c, usuario, merc_atual, data_atual):
             st.session_state.pop("aviso_barcode", None)
             st.session_state.pop("itens_foto_lidos", None)
             st.session_state.pop("ultimo_cupom_hash", None)
+            st.session_state.pop("ean_para_aprender", None)
             if qtd_atual > 0:
                 st.session_state["msg_sucesso"] = f"Compra finalizada em **{merc_exib}**! {qtd_atual} {'item' if qtd_atual == 1 else 'itens'} • Total: **{formatar_reais(tot_atual)}** (salva no Histórico)."
             else:
-                st.session_state["msg_sucesso"] = "Compra encerrada."
+                st.session_state["msg_sucesso"] = "Compra encerrada. Agora você pode escolher outro supermercado."
             st.rerun()
 
 
@@ -861,7 +920,9 @@ def _processar_upload_foto_perfil(f_up, usuario_atual):
 
 
 def _ao_alternar_item_lista(dono_lista, item_id, chk_key):
-    atualizar_item_pre_lista(dono_lista, item_id, Comprado=bool(st.session_state.get(chk_key, False)))
+    novo_val = bool(st.session_state.get(chk_key, False))
+    definir_item_reaberto_checklist(dono_lista, item_id, reaberto=not novo_val)
+    atualizar_item_pre_lista(dono_lista, item_id, Comprado=novo_val)
 
 
 @_st_fragment
@@ -886,10 +947,11 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
             c_in, c_bt = st.columns([5, 1], vertical_alignment="bottom")
             novo_item = c_in.text_input("Anotar na lista", placeholder="Ex: Arroz, Café, Leite...", key=f"in_lista_{st.session_state.get('lista_versao', 0)}", label_visibility="collapsed")
             if c_bt.button("➕", key="btn_add_lista", type="primary", use_container_width=True, help="Adicionar na lista"):
-                if not novo_item.strip():
+                txt_novo = (novo_item or "").strip()
+                if not txt_novo:
                     st.warning("Digite um item.")
                 else:
-                    adicionar_itens_pre_lista(novo_item, 1, api_key, dono_lista)
+                    adicionar_itens_pre_lista(txt_novo, 1, api_key, dono_lista)
                     st.session_state["lista_versao"] = st.session_state.get("lista_versao", 0) + 1
                     rerun_fragmento()
 
@@ -902,30 +964,48 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
 
         df_pre = carregar_pre_lista(dono_lista)
         if not df_pre.empty:
-            localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje)
+            ids_reabertos = obter_ids_reabertos_checklist(dono_lista)
+            localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje, ids_reabertos=ids_reabertos)
             tot_l = len(df_pre)
-            pegos = sum(1 for r in df_pre.to_dict("records") if bool(r["Comprado"]) or str(r["ID"]) in localizados_mes)
+            pegos = sum(
+                1 for r in df_pre.to_dict("records")
+                if (bool(r["Comprado"]) and str(r["ID"]) not in ids_reabertos) or str(r["ID"]) in localizados_mes
+            )
             st.progress(pegos / tot_l, text=f"✅ {pegos} de {tot_l} ok no mês ({int((pegos / tot_l) * 100)}%)")
             if localizados_mes:
-                st.caption("💡 Itens localizados nas suas compras deste mês recebem **✅ OK automático**.")
+                st.caption("💡 Itens comprados no mês recebem **✅ OK automático** — toque para desmarcar se quiser comprar de novo.")
 
-            df_pre_exib = df_pre.assign(_ok=df_pre["Comprado"] | df_pre["ID"].astype(str).isin(localizados_mes.keys())).sort_values(by="_ok", ascending=True)
+            mask_ok_series = (df_pre["Comprado"].fillna(False).astype(bool) & (~df_pre["ID"].astype(str).isin(ids_reabertos))) | df_pre["ID"].astype(str).isin(localizados_mes.keys())
+            df_pre_exib = df_pre.assign(_ok=mask_ok_series).sort_values(by="_ok", ascending=True)
             with st.container(key="lista_chk_box"):
                 for _, row in df_pre_exib.iterrows():
-                    iid, nome_i, qtd_i, cat_i, pego = row["ID"], row["Produto"], int(row["Quantidade"]), row["Categoria"] or "Outros", bool(row["Comprado"])
+                    iid = str(row["ID"])
+                    nome_i, qtd_i, cat_i = row["Produto"], int(row["Quantidade"]), row["Categoria"] or "Outros"
+                    pego_manual = bool(row["Comprado"]) and iid not in ids_reabertos
+                    loc = localizados_mes.get(iid)
+                    esta_ok = pego_manual or bool(loc)
                     ico_i = ICONES_CATEGORIA.get(cat_i, "📦")
-                    loc = localizados_mes.get(str(iid))
                     c_chk, c_lnc, c_del = st.columns([6, 1, 1])
 
                     if loc:
                         lbl = f"~~{ico_i} {nome_i} (x{qtd_i})~~ · ✅ *OK na compra do mês ({loc['produto']} • {loc['data']} • {formatar_reais(loc['preco'])})*"
-                        c_chk.checkbox(lbl, value=True, disabled=True, key=f"chk_pre_mes_{iid}")
+                    elif pego_manual:
+                        lbl = f"~~{ico_i} {nome_i} (x{qtd_i})~~"
                     else:
-                        lbl = f"~~{ico_i} {nome_i} (x{qtd_i})~~" if pego else f"**{ico_i} {nome_i}** (x{qtd_i}) · *{cat_i}*"
-                        c_chk.checkbox(lbl, value=pego, key=f"chk_pre_{iid}", on_change=_ao_alternar_item_lista, args=(dono_lista, iid, f"chk_pre_{iid}"))
+                        lbl = f"**{ico_i} {nome_i}** (x{qtd_i}) · *{cat_i}*"
+
+                    c_chk.checkbox(
+                        lbl,
+                        value=esta_ok,
+                        key=f"chk_pre_{iid}",
+                        on_change=_ao_alternar_item_lista,
+                        args=(dono_lista, iid, f"chk_pre_{iid}"),
+                    )
 
                     if c_lnc.button("💰", key=f"btn_lancar_{iid}", help="Lançar preço em Compra", use_container_width=True):
+                        definir_item_reaberto_checklist(dono_lista, iid, reaberto=False)
                         atualizar_item_pre_lista(dono_lista, iid, Comprado=True)
+                        st.session_state.pop(f"chk_pre_{iid}", None)
                         st.session_state.pop("aviso_voz", None)
                         st.session_state.pop("aviso_barcode", None)
                         st.session_state.update({
@@ -935,39 +1015,53 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
                         })
                         st.rerun()
                     if c_del.button("🗑️", key=f"btn_del_pre_{iid}", help="Remover", use_container_width=True):
+                        definir_item_reaberto_checklist(dono_lista, iid, reaberto=False)
+                        st.session_state.pop(f"chk_pre_{iid}", None)
                         remover_pre_lista(dono_lista, item_id=iid)
                         rerun_fragmento()
 
             df_pre = carregar_pre_lista(dono_lista)
             if not df_pre.empty:
-                localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje)
+                ids_reabertos = obter_ids_reabertos_checklist(dono_lista)
+                localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje, ids_reabertos=ids_reabertos)
                 with st.expander("✏️ Ajustar item ou categoria da lista"):
                     ops_l = {idx: f"{r['Produto']} (x{int(r['Quantidade'])}) — {r['Categoria'] or 'Outros'}" for idx, r in df_pre.iterrows()}
                     idx_l = st.selectbox("Item da lista", list(ops_l.keys()), format_func=lambda i: ops_l[i], key="sel_aj_lista")
-                    row_l = df_pre.loc[idx_l]
-                    cat_l = row_l["Categoria"] if row_l["Categoria"] in LISTA_CATEGORIAS else "Outros"
-                    with st.form("form_aj_lista", border=False):
-                        aj_nome = st.text_input("Produto", value=str(row_l["Produto"]))
-                        with st.container(key="edit_qp_lista"):
-                            cq_l, cc_l = st.columns(2)
-                            aj_qtd = cq_l.number_input("Qtd", min_value=1, value=max(1, int(row_l["Quantidade"])), step=1)
-                            aj_cat = cc_l.selectbox("Categoria", LISTA_CATEGORIAS, index=LISTA_CATEGORIAS.index(cat_l))
-                        if st.form_submit_button("💾 Atualizar item da lista", use_container_width=True) and aj_nome.strip():
-                            atualizar_item_pre_lista(dono_lista, row_l["ID"], Produto=aj_nome.strip(), Quantidade=int(aj_qtd), Categoria=aj_cat)
-                            rerun_fragmento()
+                    if idx_l is not None:
+                        row_l = df_pre.loc[idx_l]
+                        cat_l = row_l["Categoria"] if row_l["Categoria"] in LISTA_CATEGORIAS else "Outros"
+                        with st.form("form_aj_lista", border=False):
+                            aj_nome = st.text_input("Produto", value=str(row_l["Produto"]))
+                            with st.container(key="edit_qp_lista"):
+                                cq_l, cc_l = st.columns(2)
+                                aj_qtd = cq_l.number_input("Qtd", min_value=1, value=max(1, int(row_l["Quantidade"])), step=1)
+                                aj_cat = cc_l.selectbox("Categoria", LISTA_CATEGORIAS, index=LISTA_CATEGORIAS.index(cat_l))
+                            aj_txt = (aj_nome or "").strip()
+                            if st.form_submit_button("💾 Atualizar item da lista", use_container_width=True) and aj_txt:
+                                atualizar_item_pre_lista(dono_lista, row_l["ID"], Produto=aj_txt, Quantidade=int(aj_qtd or 1), Categoria=aj_cat)
+                                rerun_fragmento()
 
                 ids_auto_ok = list(localizados_mes.keys())
-                pegos_atual = sum(1 for r in df_pre.to_dict("records") if bool(r["Comprado"]) or str(r["ID"]) in localizados_mes)
-                with st.container(key="kpi_2cols_lista"):
-                    a1, a2 = st.columns(2)
-                    if a1.button("🧹 Limpar marcados", disabled=(pegos_atual == 0), use_container_width=True):
+                pegos_atual = sum(
+                    1 for r in df_pre.to_dict("records")
+                    if (bool(r["Comprado"]) and str(r["ID"]) not in ids_reabertos) or str(r["ID"]) in localizados_mes
+                )
+                with st.container(key="kpi_3cols_lista"):
+                    a1, a2, a3 = st.columns(3)
+                    if a1.button("🔄 Retornar todos", disabled=(pegos_atual == 0), use_container_width=True, help="Desmarcar todos para uma nova compra"):
+                        retornar_checklist_para_pendente(dono_lista)
+                        for k_chk in [k for k in list(st.session_state.keys()) if k.startswith("chk_pre_")]:
+                            st.session_state.pop(k_chk, None)
+                        rerun_fragmento()
+                    if a2.button("🧹 Limpar OK", disabled=(pegos_atual == 0), use_container_width=True):
                         remover_pre_lista(dono_lista, apenas_marcados=True, ids_extras=ids_auto_ok)
                         rerun_fragmento()
-                    if a2.button("🗑️ Limpar lista", use_container_width=True):
+                    if a3.button("🗑️ Limpar lista", use_container_width=True):
                         remover_pre_lista(dono_lista, tudo=True)
                         rerun_fragmento()
 
-                df_pend = df_pre[(~df_pre["Comprado"]) & (~df_pre["ID"].astype(str).isin(localizados_mes.keys()))]
+                mask_pend = (~(df_pre["Comprado"].fillna(False).astype(bool) & (~df_pre["ID"].astype(str).isin(ids_reabertos)))) & (~df_pre["ID"].astype(str).isin(localizados_mes.keys()))
+                df_pend = df_pre[mask_pend]
                 if not df_pend.empty:
                     df_com = carregar_comunidade_ordenada()
                     res_comp, escopo = comparar_lista_nos_mercados(df_pend, df_com, gps_regiao)
@@ -1003,11 +1097,7 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
                                 st.caption(" · ".join(f"{x['item']} ({formatar_reais(x['preco'])})" for x in cesta_div["itens_2"]))
 
                         if st.button(f"🛒 Comprar em {vencedor['mercado']}", type="primary", use_container_width=True, key="btn_comprar_vencedor_lista"):
-                            if vencedor["regiao"] and vencedor["regiao"] != "-":
-                                registrar_varios_mercados(vencedor["regiao"], [vencedor["mercado"]])
-                                st.session_state["regiao_para_selecionar"] = vencedor["regiao"]
-                            st.session_state.update({"merc_para_selecionar": vencedor["mercado"], "compra_ativa": True, "compra_sessao_ids": [], "pagina_atual": PAGINAS[0], "rolar_topo": True})
-                            st.rerun()
+                            _abrir_ou_retomar_compra(usuario_atual, vencedor["mercado"], vencedor["regiao"], df_c=df_c)
 
                         with st.expander(f"🔎 Comparar todos os mercados ({len(res_comp)})"):
                             for idx_c, r in enumerate(res_comp[:6]):
@@ -1049,7 +1139,7 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
                 with st.form("form_entrar_fam", border=False):
                     cod_in = st.text_input("Já tem um código?", placeholder="Ex: CASA-7K9P2M")
                     if st.form_submit_button("🔗 Entrar na lista da família", use_container_width=True):
-                        if not (cod_ok := validar_codigo_familia(cod_in)):
+                        if not (cod_ok := validar_codigo_familia(cod_in or "")):
                             st.warning("Código inválido. Use o formato `CASA-XXXXXX`.")
                         else:
                             try:
@@ -1120,7 +1210,7 @@ def renderizar_graficos_compras(df, df_validos, limite_mensal=0.0):
         st.altair_chart((bc + bc.mark_text(align="left", baseline="middle", dx=6, fontSize=11, fontWeight="bold", color="#064E3B").encode(text="Label:N")).properties(height=270, title="Onde você gastou mais").configure(background="#FFFFFF"), use_container_width=True)
 
 
-def renderizar_grupos_historico(df_exib, col_grupo, total_geral, modo="categoria"):
+def renderizar_grupos_historico(df_exib, col_grupo, total_geral, modo="categoria", usuario_atual=None, df_completo=None):
     resumo = df_exib.groupby(col_grupo, as_index=False)["Total"].sum().sort_values("Total", ascending=False)
     total_base, abrir_todos = max(total_geral, 0.01), len(resumo) <= 4
     for idx, row_g in enumerate(resumo.itertuples(index=False)):
@@ -1144,6 +1234,10 @@ def renderizar_grupos_historico(df_exib, col_grupo, total_geral, modo="categoria
                 meta = f"🏪 {merc_str} · 📅 {dt_txt}" if modo == "categoria" else f"{ICONES_CATEGORIA.get(cat_str, '📦')} {html.escape(cat_str)} · 📅 {dt_txt}"
                 itens.append(f'<div class="listai-hist-item"><div><div class="listai-hist-prod">{html.escape(str(r.get("Produto", "")))} <small>(x{fmt_qtd(r.get("Quantidade", 1))})</small></div><div class="listai-hist-meta">{meta}</div></div><div class="listai-hist-right"><div class="listai-hist-val">{formatar_reais(float(r.get("Total", 0.0)))}</div><div class="listai-hist-unit">{formatar_reais(float(r.get("Preço Unitário", 0.0)))}/un</div></div></div>')
             st.markdown("".join(itens), unsafe_allow_html=True)
+            if modo == "supermercado" and usuario_atual and nome_grp and nome_grp != "Não informado":
+                reg_m = str(sub.iloc[0].get("Região") or "")
+                if st.button(f"🛒 Retomar compra em {nome_grp}", key=f"btn_retomar_hist_{idx}", use_container_width=True):
+                    _abrir_ou_retomar_compra(usuario_atual, str(nome_grp), reg_m, df_c=df_completo)
 
 
 def _montar_row_feed(r, mostrar_data=False):
@@ -1183,9 +1277,14 @@ def pagina_compra(ctx):
     mes_hoje = date.today().strftime("%Y-%m")
     df_c, df_v = obter_compras_com_datas(usuario_atual)
     gasto_mes = 0.0 if df_v.empty else float(df_v.loc[df_v["Mês"] == mes_hoje, "Total"].sum())
-    df_pre = carregar_pre_lista(obter_dono_lista(usuario_atual))
-    localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje)
-    pend = sum(1 for r in df_pre.to_dict("records") if not bool(r.get("Comprado")) and str(r.get("ID")) not in localizados_mes) if not df_pre.empty else 0
+    dono_lista = obter_dono_lista(usuario_atual)
+    df_pre = carregar_pre_lista(dono_lista)
+    ids_reabertos = obter_ids_reabertos_checklist(dono_lista)
+    localizados_mes = localizar_itens_lista_na_compra_mes(df_pre, df_v, mes_hoje, ids_reabertos=ids_reabertos)
+    pend = sum(
+        1 for r in df_pre.to_dict("records")
+        if not (bool(r.get("Comprado")) and str(r.get("ID")) not in ids_reabertos) and str(r.get("ID")) not in localizados_mes
+    ) if not df_pre.empty else 0
 
     with st.container(key="kpi_2cols_compra"):
         k1, k2 = st.columns(2)
@@ -1204,10 +1303,10 @@ def pagina_compra(ctx):
         st.session_state["sel_reg_compra"] = gps_regiao if gps_regiao in op_reg else op_reg[0]
 
     reg_sel = st.session_state["sel_reg_compra"]
-    reg_ativa = st.session_state.get("input_nova_regiao", "").strip() if reg_sel == "➕ Nova região..." else reg_sel
+    reg_ativa = str(st.session_state.get("input_nova_regiao") or "").strip() if reg_sel == "➕ Nova região..." else str(reg_sel or "")
     versao, dist_gps = st.session_state["form_versao"], dict(gps_mercados)
 
-    lista_m = [st.session_state["valor_supermercado"].strip()] if st.session_state.get("valor_supermercado", "").strip() else []
+    lista_m = [st.session_state["valor_supermercado"].strip()] if str(st.session_state.get("valor_supermercado") or "").strip() else []
     for m in ([n for n, _ in gps_mercados] if reg_ativa == gps_regiao else []) + list(mercados_reg.get(reg_ativa, [])):
         if m not in lista_m:
             lista_m.append(m)
@@ -1219,17 +1318,25 @@ def pagina_compra(ctx):
         st.session_state["sel_merc_compra"] = op_merc[0]
 
     if not st.session_state.get("compra_ativa", False):
+        if resumo_hoje := obter_resumo_ultima_compra_hoje(df_c):
+            if st.button(
+                f"🔄 Retomar compra de hoje em {resumo_hoje['mercado']} ({resumo_hoje['qtd']} itens • {formatar_reais(resumo_hoje['total'])})",
+                use_container_width=True,
+                key="btn_retomar_compra_hoje",
+            ):
+                _abrir_ou_retomar_compra(usuario_atual, resumo_hoje["mercado"], resumo_hoje["regiao"] or reg_ativa, df_c=df_c)
+
         with st.container(border=True):
             st.markdown(
                 '<div class="listai-start-hero"><h3>🛒 Pronto para ir às compras?</h3>'
-                '<p>Escolha o supermercado e toque em <strong>Iniciar Compra</strong> para registrar seus produtos e preços.</p></div>',
+                '<p>Escolha o supermercado e toque em <strong>Iniciar Compra</strong>. Ele ficará travado até você finalizar.</p></div>',
                 unsafe_allow_html=True,
             )
             merc_ini = st.selectbox(
                 "🏪 Onde você vai comprar?", op_merc, key="sel_merc_compra",
                 format_func=(lambda m: f"{m} ({formatar_distancia(dist_gps[m])})" if reg_ativa == gps_regiao and dist_gps.get(m) is not None else m),
             )
-            merc_ini_final = st.text_input("Nome do Supermercado", placeholder="Ex: Atacadão, Mercado Central", key="in_merc_inicio").strip() if merc_ini == "➕ Novo supermercado..." else merc_ini
+            merc_ini_final = (st.text_input("Nome do Supermercado", placeholder="Ex: Atacadão, Mercado Central", key="in_merc_inicio") or "").strip() if merc_ini == "➕ Novo supermercado..." else str(merc_ini or "")
 
             with st.expander(f"📍 Região: {reg_ativa or 'Selecionar'}", expanded=(reg_sel == "➕ Nova região...")):
                 reg_esc = st.selectbox("📍 Região", op_reg, key="sel_reg_compra")
@@ -1242,23 +1349,35 @@ def pagina_compra(ctx):
             if st.button("🛒 Iniciar Compra", type="primary", use_container_width=True, key="btn_iniciar_compra"):
                 if merc_ini == "➕ Novo supermercado..." and not merc_ini_final:
                     st.warning("Informe o nome do supermercado.")
+                elif not reg_ativa:
+                    st.warning("Informe a região da compra.")
                 else:
-                    if merc_ini_final and reg_ativa:
-                        registrar_varios_mercados(reg_ativa, [merc_ini_final])
-                        st.session_state["merc_para_selecionar"] = merc_ini_final
-                    st.session_state.update({"compra_ativa": True, "compra_sessao_ids": []})
-                    st.rerun()
+                    _abrir_ou_retomar_compra(usuario_atual, merc_ini_final, reg_ativa, df_c=df_c)
         renderizar_tutorial_app()
         return
 
+    # Compra Ativa: supermercado e região travados até finalizar a compra
+    merc_travado = str(st.session_state.get("compra_ativa_merc") or "").strip()
+    if not merc_travado:
+        cand = str(st.session_state.get("sel_merc_compra") or "")
+        merc_travado = cand if cand and cand != "➕ Novo supermercado..." else (lista_m[0] if lista_m else "Supermercado")
+        st.session_state["compra_ativa_merc"] = merc_travado
+    reg_travada = str(st.session_state.get("compra_ativa_regiao") or "").strip() or reg_ativa or "Minha Região"
+    st.session_state["compra_ativa_regiao"] = reg_travada
+    merc_final, reg_final = merc_travado, reg_travada
+
     with st.container(border=True):
         st.markdown("#### 🛒 Adicionar Produto")
-        merc_esc = st.selectbox("🏪 Supermercado", op_merc, key="sel_merc_compra", format_func=(lambda m: f"{m} ({formatar_distancia(dist_gps[m])})" if reg_ativa == gps_regiao and dist_gps.get(m) is not None else m))
-        merc_final = st.text_input("Nome do Supermercado", placeholder="Ex: Atacadão, Mercado Central", key="in_merc_ativa").strip() if merc_esc == "➕ Novo supermercado..." else merc_esc
+        st.markdown(
+            f'<div class="listai-lock-merc"><div>'
+            f'<div class="listai-lock-merc-nome">🏪 {html.escape(merc_final)}</div>'
+            f'<div class="listai-lock-merc-sub">📍 {html.escape(reg_final)} · Para trocar de mercado, finalize a compra abaixo</div>'
+            f'</div><span class="listai-lock-pill">🔒 TRAVADO</span></div>',
+            unsafe_allow_html=True,
+        )
 
         if aviso := st.session_state.get("aviso_voz"):
-            txt_v = f'🎤 **Ouvi:** *"{aviso["transcricao"]}"* • **{aviso["categoria"]}**' + (f" • **{aviso['supermercado']}**" if aviso.get("supermercado") else "")
-            st.info(txt_v)
+            st.info(f'🎤 **Ouvi:** *"{aviso["transcricao"]}"* • **{aviso["categoria"]}**')
         if err_v := st.session_state.pop("aviso_voz_erro", None):
             st.warning(err_v)
         if aviso_bc := st.session_state.pop("aviso_barcode", None):
@@ -1303,56 +1422,53 @@ def pagina_compra(ctx):
                                     "valor_categoria": dv["categoria"] if dv["categoria"] in LISTA_CATEGORIAS else "✨ Automática",
                                     "aviso_voz": dv, "form_versao": versao + 1,
                                 })
-                                if dv["supermercado"]:
-                                    st.session_state.update({"valor_supermercado": dv["supermercado"], "merc_para_selecionar": dv["supermercado"]})
                             st.rerun()
                         except Exception:
                             st.session_state.update({"aviso_voz_erro": "Não foi possível processar o áudio agora. Tente novamente.", "form_versao": versao + 1})
                             st.rerun()
 
-        with st.expander(f"📅 Data ({date.today().strftime('%d/%m/%Y')}) e região ({reg_ativa or '-'})", expanded=(reg_sel == "➕ Nova região...")):
+        with st.expander(f"📅 Data ({date.today().strftime('%d/%m/%Y')}) e compartilhamento", expanded=False):
             cd1, cd2 = st.columns(2, vertical_alignment="center")
             data_c = cd1.date_input("Data da compra", value=date.today(), format="DD/MM/YYYY", key=f"input_dt_{versao}")
             comp = cd2.checkbox("📢 Compartilhar preço", value=True, key=f"input_comp_{versao}")
-            reg_esc = st.selectbox("📍 Região", op_reg, key="sel_reg_compra")
-            reg_final = st.text_input("Nome da nova região", placeholder="Ex: Campinas - Centro", key="input_nova_regiao").strip() if reg_esc == "➕ Nova região..." else reg_esc
+            st.caption(f"📍 Região desta compra: **{reg_final}**")
 
-        if res_pix := renderizar_leitor_pix(api_key, merc_final, versao):
+        dt_usar = data_c if isinstance(data_c, date) else date.today()
+
+        if res_pix := renderizar_leitor_pix(api_key, merc_final, versao, travar_mercado=True):
             selecionados, merc_usar = res_pix
-            if not reg_final:
-                st.warning("Informe a Região antes de salvar.")
+            v_tot_lote = sum(it["quantidade"] * it["preco_unitario"] for it in selecionados)
+            orc = carregar_orcamento_mensal(usuario_atual)
+            lim, mes_c = float(orc["limite"]), dt_usar.strftime("%Y-%m")
+            novo_tot = gasto_mes + (v_tot_lote if mes_c == mes_hoje else 0.0)
+            if lim > 0 and orc["bloquear"] and mes_c == mes_hoje and novo_tot > lim:
+                st.error(f"🚫 Bloqueado pelo limite mensal de **{formatar_reais(lim)}**!")
             else:
-                v_tot_lote = sum(it["quantidade"] * it["preco_unitario"] for it in selecionados)
-                orc = carregar_orcamento_mensal(usuario_atual)
-                lim, mes_c = float(orc["limite"]), data_c.strftime("%Y-%m")
-                novo_tot = gasto_mes + (v_tot_lote if mes_c == mes_hoje else 0.0)
-                if lim > 0 and orc["bloquear"] and mes_c == mes_hoje and novo_tot > lim:
-                    st.error(f"🚫 Bloqueado pelo limite mensal de **{formatar_reais(lim)}**!")
-                else:
-                    registrar_varios_mercados(reg_final, [merc_usar])
-                    linhas_u = [[data_c.isoformat(), reg_final, merc_usar, it["produto"], it["categoria"], it["quantidade"], it["preco_unitario"], it["quantidade"] * it["preco_unitario"]] for it in selecionados]
-                    novos_ids = salvar_compra_usuario(usuario_atual, pd.DataFrame(linhas_u, columns=COLUNAS))
-                    st.session_state.setdefault("compra_sessao_ids", []).extend(novos_ids)
-                    marcados_l = sincronizar_compra_na_lista(obter_dono_lista(usuario_atual), [it["produto"] for it in selecionados], data_c)
-                    if comp:
-                        linhas_c = [[data_c.isoformat(), reg_final, merc_usar, it["produto"], it["categoria"], it["preco_unitario"], nome_usuario] for it in selecionados]
-                        salvar_preco_comunidade(pd.DataFrame(linhas_c, columns=COLUNAS_COMUNIDADE))
-                    if lim > 0 and mes_c == mes_hoje and novo_tot > lim:
-                        st.session_state["msg_limite_alerta"] = f"⚠️ Gastos do mês chegaram a **{formatar_reais(novo_tot)}** (acima do limite de **{formatar_reais(lim)}**)."
-                    st.session_state.pop("itens_foto_lidos", None)
-                    st.session_state.pop("ultimo_cupom_hash", None)
-                    extra_l = f" 📝 Lista OK: {', '.join(marcados_l)}." if marcados_l else ""
-                    st.session_state.update({"msg_sucesso": f"📸 **{len(selecionados)} item(ns)** salvos em **{merc_usar}**!{extra_l}", "merc_para_selecionar": merc_usar, "form_versao": versao + 1})
-                    st.rerun()
+                registrar_varios_mercados(reg_final, [merc_usar])
+                linhas_u = [[dt_usar.isoformat(), reg_final, merc_usar, it["produto"], it["categoria"], it["quantidade"], it["preco_unitario"], it["quantidade"] * it["preco_unitario"]] for it in selecionados]
+                novos_ids = salvar_compra_usuario(usuario_atual, pd.DataFrame(linhas_u, columns=COLUNAS))
+                st.session_state.setdefault("compra_sessao_ids", []).extend(novos_ids)
+                marcados_l = sincronizar_compra_na_lista(dono_lista, [it["produto"] for it in selecionados], dt_usar)
+                if comp:
+                    linhas_c = [[dt_usar.isoformat(), reg_final, merc_usar, it["produto"], it["categoria"], it["preco_unitario"], nome_usuario] for it in selecionados]
+                    salvar_preco_comunidade(pd.DataFrame(linhas_c, columns=COLUNAS_COMUNIDADE))
+                if lim > 0 and mes_c == mes_hoje and novo_tot > lim:
+                    st.session_state["msg_limite_alerta"] = f"⚠️ Gastos do mês chegaram a **{formatar_reais(novo_tot)}** (acima do limite de **{formatar_reais(lim)}**)."
+                st.session_state.pop("itens_foto_lidos", None)
+                st.session_state.pop("ultimo_cupom_hash", None)
+                extra_l = f" 📝 Lista OK: {', '.join(marcados_l)}." if marcados_l else ""
+                st.session_state.update({"msg_sucesso": f"📸 **{len(selecionados)} item(ns)** salvos em **{merc_usar}**!{extra_l}", "form_versao": versao + 1})
+                st.rerun()
 
         if clicou_add:
-            if not (prod_ok := prod.strip()):
+            prod_ok = (prod or "").strip()
+            qtd_ok = int(qtd or 1)
+            preco_ok = float(preco or 0.01)
+            if not prod_ok:
                 st.warning("Digite ou fale o nome do produto.")
-            elif not reg_final or not merc_final:
-                st.warning("Informe a Região e o Supermercado.")
             else:
-                v_tot, orc = float(qtd) * float(preco), carregar_orcamento_mensal(usuario_atual)
-                lim, mes_c = float(orc["limite"]), data_c.strftime("%Y-%m")
+                v_tot, orc = float(qtd_ok) * preco_ok, carregar_orcamento_mensal(usuario_atual)
+                lim, mes_c = float(orc["limite"]), dt_usar.strftime("%Y-%m")
                 novo_tot = gasto_mes + (v_tot if mes_c == mes_hoje else 0.0)
                 if lim > 0 and orc["bloquear"] and mes_c == mes_hoje and novo_tot > lim:
                     st.error(f"🚫 Bloqueado pelo limite mensal de **{formatar_reais(lim)}**!")
@@ -1360,12 +1476,12 @@ def pagina_compra(ctx):
                     av = st.session_state.get("aviso_voz")
                     cat = cat_esc if cat_esc != "✨ Automática" else (av["categoria"] if (av and normalizar_texto(prod_ok) == normalizar_texto(av.get("produto", "")) and av.get("categoria") in LISTA_CATEGORIAS) else identificar_categoria(prod_ok, api_key))
                     registrar_varios_mercados(reg_final, [merc_final])
-                    novos_ids = salvar_compra_usuario(usuario_atual, pd.DataFrame([[data_c.isoformat(), reg_final, merc_final, prod_ok, cat, qtd, preco, v_tot]], columns=COLUNAS))
+                    novos_ids = salvar_compra_usuario(usuario_atual, pd.DataFrame([[dt_usar.isoformat(), reg_final, merc_final, prod_ok, cat, qtd_ok, preco_ok, v_tot]], columns=COLUNAS))
                     st.session_state.setdefault("compra_sessao_ids", []).extend(novos_ids)
-                    marcados_l = sincronizar_compra_na_lista(obter_dono_lista(usuario_atual), [prod_ok], data_c)
+                    marcados_l = sincronizar_compra_na_lista(dono_lista, [prod_ok], dt_usar)
                     extra = ""
                     if comp:
-                        salvar_preco_comunidade(pd.DataFrame([[data_c.isoformat(), reg_final, merc_final, prod_ok, cat, preco, nome_usuario]], columns=COLUNAS_COMUNIDADE))
+                        salvar_preco_comunidade(pd.DataFrame([[dt_usar.isoformat(), reg_final, merc_final, prod_ok, cat, preco_ok, nome_usuario]], columns=COLUNAS_COMUNIDADE))
                         extra = " Preço compartilhado!"
                     if marcados_l:
                         extra += f" 📝 Lista OK: **{', '.join(marcados_l)}**."
@@ -1375,13 +1491,13 @@ def pagina_compra(ctx):
                         "msg_sucesso": f"'{prod_ok}' adicionado em **{merc_final}** ({cat}).{extra}",
                         "valor_produto": "", "valor_quantidade": 1, "valor_preco": 1.00,
                         "valor_categoria": "✨ Automática", "valor_supermercado": "",
-                        "regiao_para_selecionar": reg_final, "merc_para_selecionar": merc_final, "form_versao": versao + 1,
+                        "form_versao": versao + 1,
                     })
                     st.session_state.pop("aviso_voz", None)
                     st.session_state.pop("aviso_barcode", None)
                     st.rerun()
 
-    renderizar_itens_compra_ativa(df_c, usuario_atual, merc_final, data_c)
+    renderizar_itens_compra_ativa(df_c, usuario_atual, merc_final, dt_usar)
 
 
 def pagina_lista(ctx):
@@ -1421,7 +1537,7 @@ def pagina_graficos(ctx):
     if prods_ev:
         with st.expander("📈 Evolução e Inflação por Produto (v2.0)", expanded=False):
             prod_ev = st.selectbox("Escolha um produto para acompanhar o preço:", prods_ev, key="sel_ev_prod")
-            df_ev, res_ev = analisar_evolucao_produto(df_c, df_com, prod_ev, gps_regiao)
+            df_ev, res_ev = analisar_evolucao_produto(df_c, df_com, prod_ev or "", gps_regiao)
             if res_ev and not df_ev.empty:
                 with st.container(key="kpi_3cols_ev"):
                     e1, e2, e3 = st.columns(3)
@@ -1480,7 +1596,7 @@ def pagina_historico(ctx):
             mes_s = f1.selectbox("📅 Mês", ["Todos"] + (sorted(df_v["Mês"].unique(), reverse=True) if not df_v.empty else []))
             merc_s = f2.selectbox("🏪 Mercado", ["Todos"] + sorted(df_e["Supermercado"].unique()))
             cat_s = f3.selectbox("🏷️ Categoria", ["Todas"] + sorted(df_e["Categoria"].unique()))
-            busca = f4.text_input("🔎 Buscar", placeholder="Ex: arroz...").strip()
+            busca = (f4.text_input("🔎 Buscar", placeholder="Ex: arroz...") or "").strip()
 
         if mes_s != "Todos":
             df_e = df_e[df_e["Data_dt"].dt.strftime("%Y-%m") == mes_s]
@@ -1504,13 +1620,14 @@ def pagina_historico(ctx):
         with st.expander("✏️ Editar uma compra", expanded=(st.session_state.get("edit_hist_idx") is not None)):
             ops_ed = {i: f"{r['Data'] or 'Sem data'} | {r['Produto']} (x{fmt_qtd(r['Quantidade'])}) — {formatar_reais(float(r['Total']))}" for i, r in df_e.iloc[::-1].iterrows()}
             idx_ed = st.selectbox("Selecione o produto:", list(ops_ed.keys()), format_func=lambda i: ops_ed[i], key="sel_hist_edit")
-            renderizar_editor_compra(df_c, idx_ed, "edit_hist_idx", usuario_atual)
+            if idx_ed is not None:
+                renderizar_editor_compra(df_c, idx_ed, "edit_hist_idx", usuario_atual)
 
         aba_cat, aba_merc, aba_lst = st.tabs(["🏷️ Categoria", "🏪 Mercado", "📋 Geral"])
         with aba_cat:
             renderizar_grupos_historico(df_e, "Categoria", tot_f, modo="categoria")
         with aba_merc:
-            renderizar_grupos_historico(df_e, "Supermercado", tot_f, modo="supermercado")
+            renderizar_grupos_historico(df_e, "Supermercado", tot_f, modo="supermercado", usuario_atual=usuario_atual, df_completo=df_c)
         with aba_lst:
             co, ce = st.columns([3, 1.4], vertical_alignment="bottom")
             ordem = co.radio("Ordenar:", ["Mais recentes", "Maior valor", "Produto (A–Z)"], horizontal=True, key="hist_ordem_lista")
@@ -1557,7 +1674,7 @@ def pagina_precos(ctx):
             cf_in, cf_bt = st.columns([5, 1], vertical_alignment="bottom")
             novo_fav = cf_in.text_input("Favoritos", placeholder="Adicionar favorito (ex: Café, Azeite, Arroz)", key="in_novo_fav", label_visibility="collapsed")
             if cf_bt.button("⭐", key="btn_add_fav", type="primary", use_container_width=True, help="Salvar favorito"):
-                if novos := [x.strip() for x in novo_fav.split(",") if x.strip()]:
+                if novos := [x.strip() for x in (novo_fav or "").split(",") if x.strip()]:
                     salvar_favoritos(usuario_atual, favs + novos)
                     st.session_state["msg_sucesso"] = f"Favorito(s) salvo(s): **{', '.join(novos)}**"
                     st.rerun()
@@ -1576,7 +1693,7 @@ def pagina_precos(ctx):
     with st.container(border=True):
         with st.container(key="kpi_4cols_db"):
             c1, c2, c3, c4 = st.columns(4)
-            busca = c1.text_input("🔎 Produto", placeholder="Ex: arroz, café...").strip()
+            busca = (c1.text_input("🔎 Produto", placeholder="Ex: arroz, café...") or "").strip()
             regs = ["Todas"] + sorted(r for r in df_ord["Região"].dropna().unique() if str(r).strip())
             reg_f = c2.selectbox("📍 Região", regs, index=regs.index(gps_regiao) if gps_regiao in regs else 0, key=f"f_com_{gps_regiao}")
             df_reg = df_ord if reg_f == "Todas" else df_ord[df_ord["Região"] == reg_f]
@@ -1715,7 +1832,7 @@ def pagina_mercados(ctx):
 
         with st.expander("🔎 Buscar Cidade / Bairro / CEP"):
             c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-            reg_b = c1.text_input("Cidade, Bairro ou CEP", placeholder="Ex: Campinas - Taquaral, 01310-100").strip()
+            reg_b = (c1.text_input("Cidade, Bairro ou CEP", placeholder="Ex: Campinas - Taquaral, 01310-100") or "").strip()
             if c2.button("Buscar", type="primary", use_container_width=True) and reg_b:
                 with st.spinner(f"Procurando em até {raio} km..."):
                     try:
@@ -1731,7 +1848,7 @@ def pagina_mercados(ctx):
 
     mercados_reg = carregar_mercados()
     res_m = st.session_state.get("res_manual")
-    if res_m and res_m.get("nome_local"):
+    if isinstance(res_m, dict) and res_m.get("nome_local"):
         reg_exib, det_exib = res_m["regiao"], res_m["lista"]
         st.success(f"📍 Exibindo busca para **{res_m['nome_local']}** ({len(det_exib)} no raio de {raio} km).")
         if gps_regiao and st.button(f"📍 Voltar para minha região ({gps_regiao})", use_container_width=True, key="btn_voltar_gps_reg"):
@@ -1740,7 +1857,7 @@ def pagina_mercados(ctx):
     elif gps_regiao:
         reg_exib, det_exib = gps_regiao, st.session_state.get("gps_detalhes", [])
     else:
-        reg_exib = st.selectbox("📍 Região salva:", sorted(mercados_reg.keys())) if mercados_reg else ""
+        reg_exib = (st.selectbox("📍 Região salva:", sorted(mercados_reg.keys())) or "") if mercados_reg else ""
         det_exib = []
 
     df_com = carregar_comunidade_ordenada()
@@ -1783,11 +1900,7 @@ def pagina_mercados(ctx):
                         unsafe_allow_html=True,
                     )
                     if c_act.button("🛒 Comprar aqui", key=f"btn_comprar_mkt_{idx}", use_container_width=True):
-                        if reg_exib:
-                            registrar_varios_mercados(reg_exib, [m["Supermercado"]])
-                            st.session_state["regiao_para_selecionar"] = reg_exib
-                        st.session_state.update({"merc_para_selecionar": m["Supermercado"], "compra_ativa": True, "compra_sessao_ids": [], "pagina_atual": PAGINAS[0], "rolar_topo": True})
-                        st.rerun()
+                        _abrir_ou_retomar_compra(usuario_atual, m["Supermercado"], reg_exib)
 
         if len(lista_rank) > lim_mkt:
             if st.button(f"📋 Mostrar mais mercados ({len(lista_rank) - lim_mkt} restantes)", use_container_width=True, key="btn_mais_mkts"):
@@ -1879,10 +1992,16 @@ def pagina_perfil(ctx):
                 p_tel = st.text_input("WhatsApp", value=reg_u.get("telefone", ""))
                 p_cid = st.text_input("Cidade / Bairro", value=reg_u.get("cidade", ""))
                 if st.form_submit_button("💾 Salvar", type="primary", use_container_width=True):
-                    if len(nome_ok := p_nome.strip()) < 2:
+                    nome_ok = (p_nome or "").strip()
+                    if len(nome_ok) < 2:
                         st.warning("Informe seu nome completo.")
                     else:
-                        reg_u.update({"nome": nome_ok, "email": p_email.strip(), "telefone": p_tel.strip(), "cidade": p_cid.strip()})
+                        reg_u.update({
+                            "nome": nome_ok,
+                            "email": (p_email or "").strip(),
+                            "telefone": (p_tel or "").strip(),
+                            "cidade": (p_cid or "").strip(),
+                        })
                         salvar_usuario_unico(usuario_atual, reg_u)
                         st.session_state.update({"nome_usuario": nome_ok, "msg_sucesso": "Informações salvas!"})
                         st.rerun()
@@ -1894,8 +2013,8 @@ def pagina_perfil(ctx):
                 r_perg = st.selectbox("Pergunta secreta", PERGUNTAS_SEGURANCA, index=PERGUNTAS_SEGURANCA.index(perg_at) if perg_at in PERGUNTAS_SEGURANCA else 0)
                 r_resp = st.text_input("Resposta secreta", placeholder="Já configurada (digite apenas para trocar)" if reg_u.get("resposta_seg_hash") else "Digite sua resposta secreta")
                 if st.form_submit_button("💾 Salvar recuperação", use_container_width=True):
-                    reg_u.update({"lembrete": r_lemb.strip(), "pergunta_seg": r_perg})
-                    if r_resp.strip():
+                    reg_u.update({"lembrete": (r_lemb or "").strip(), "pergunta_seg": r_perg})
+                    if (r_resp or "").strip():
                         reg_u["resposta_seg_hash"] = gerar_hash_senha(normalizar_texto(r_resp))
                     salvar_usuario_unico(usuario_atual, reg_u)
                     st.session_state["msg_sucesso"] = "Configurações de recuperação salvas!"
@@ -1907,14 +2026,17 @@ def pagina_perfil(ctx):
                 s_nv = st.text_input("Nova senha", type="password", placeholder="Mín. 8 caracteres")
                 s_cf = st.text_input("Confirmar senha", type="password", placeholder="Repita a nova senha")
                 if st.form_submit_button("Atualizar senha", use_container_width=True):
-                    if not verificar_senha(s_at, reg_u.get("hash", "")):
+                    s_at_v = s_at or ""
+                    s_nv_v = s_nv or ""
+                    s_cf_v = s_cf or ""
+                    if not verificar_senha(s_at_v, reg_u.get("hash", "")):
                         st.error("Senha atual incorreta.")
-                    elif len(s_nv) < 8:
+                    elif len(s_nv_v) < 8:
                         st.warning("A nova senha deve ter no mínimo 8 caracteres.")
-                    elif s_nv != s_cf:
+                    elif s_nv_v != s_cf_v:
                         st.error("As senhas não coincidem.")
                     else:
-                        atualizar_campos_perfil(usuario_atual, senha_hash=gerar_hash_senha(s_nv))
+                        atualizar_campos_perfil(usuario_atual, senha_hash=gerar_hash_senha(s_nv_v))
                         st.session_state["msg_sucesso"] = "Senha atualizada!"
                         st.rerun()
 
@@ -1928,7 +2050,7 @@ def pagina_perfil(ctx):
                 if st.form_submit_button("🗑️ Excluir conta definitivamente", type="primary", use_container_width=True):
                     if not conf_del:
                         st.warning("Marque a caixa de confirmação acima.")
-                    elif not verificar_senha(senha_del, reg_u.get("hash", "")):
+                    elif not verificar_senha(senha_del or "", reg_u.get("hash", "")):
                         st.error("Senha incorreta.")
                     else:
                         try:
@@ -1978,7 +2100,8 @@ def pagina_perfil(ctx):
                 with st.form("form_gemini_perfil", border=False):
                     nk = st.text_input("Chave API Gemini", value=st.session_state.get("gemini_api_key_usuario", ""), type="password", placeholder="Cole sua GEMINI_API_KEY")
                     if st.form_submit_button("Salvar chave IA", use_container_width=True):
-                        st.session_state.update({"gemini_api_key_usuario": nk.strip(), "msg_sucesso": "Chave salva!" if nk.strip() else "Chave removida."})
+                        nk_ok = (nk or "").strip()
+                        st.session_state.update({"gemini_api_key_usuario": nk_ok, "msg_sucesso": "Chave salva!" if nk_ok else "Chave removida."})
                         st.rerun()
 
     if usuario_atual in ctx["admins"]:
@@ -2001,12 +2124,19 @@ def pagina_perfil(ctx):
                 ad_desc_tag = i_c2.text_input("Selo de desconto (topo)", placeholder="Ex: -10%")
                 ad_script = st.text_area("Script HTML CPM (opcional — Adsterra / Monetag / Adcash)", placeholder="<script>...</script>", height=70)
                 if st.form_submit_button("➕ Publicar Anúncio", type="primary", use_container_width=True):
-                    if not ad_tit.strip() or (not ad_url.strip() and not ad_script.strip()):
+                    tit_ok = (ad_tit or "").strip()
+                    url_ok = (ad_url or "").strip()
+                    scr_ok = (ad_script or "").strip()
+                    if not tit_ok or (not url_ok and not scr_ok):
                         st.warning("Informe o título e o link (https://...) ou um Script HTML.")
                     else:
                         try:
-                            salvar_anuncio_admin(ad_tit, ad_desc, ad_btn, ad_url, ad_cat, ad_reg, ad_cup, ad_img, ad_desc_tag, ad_script)
-                            st.session_state["msg_sucesso"] = f"Anúncio **{ad_tit.strip()}** publicado!"
+                            salvar_anuncio_admin(
+                                tit_ok, (ad_desc or "").strip(), (ad_btn or "").strip(), url_ok,
+                                ad_cat, (ad_reg or "").strip(), (ad_cup or "").strip(),
+                                (ad_img or "").strip(), (ad_desc_tag or "").strip(), scr_ok,
+                            )
+                            st.session_state["msg_sucesso"] = f"Anúncio **{tit_ok}** publicado!"
                             st.rerun()
                         except Exception as err_ad:
                             st.error(str(err_ad))
@@ -2035,10 +2165,11 @@ def pagina_perfil(ctx):
                     adm_u = st.selectbox("Redefinir senha do usuário", [u["Usuário"] for u in lista_adm])
                     adm_s = st.text_input("Nova senha provisória", type="password", placeholder="Mín. 8 caracteres")
                     if st.form_submit_button("Redefinir senha", use_container_width=True):
-                        if len(adm_s) < 8:
+                        adm_s_ok = adm_s or ""
+                        if len(adm_s_ok) < 8:
                             st.warning("A senha deve ter no mínimo 8 caracteres.")
-                        else:
-                            atualizar_campos_perfil(adm_u, senha_hash=gerar_hash_senha(adm_s))
+                        elif adm_u:
+                            atualizar_campos_perfil(adm_u, senha_hash=gerar_hash_senha(adm_s_ok))
                             st.session_state["msg_sucesso"] = f"Senha de **@{adm_u}** redefinida!"
                             st.rerun()
 
@@ -2050,71 +2181,80 @@ def pagina_perfil(ctx):
         st.rerun()
 
 
-# --- Inicialização e Execução ---
-usuario_atual = st.session_state.get("usuario_logado", "usuario")
-nome_usuario = st.session_state.get("nome_usuario", usuario_atual)
+def _executar_app():
+    exibir_paginas_publicas_loja()
 
-if st.session_state.get("gps_usuario_owner") != usuario_atual:
-    limpar_estado_usuario(incluir_auth=False)
-    prefs = carregar_preferencias_gps(usuario_atual)
-    if prefs.get("lat") is not None and prefs.get("lon") is not None:
-        rs = prefs.get("regiao", "")
-        st.session_state.update({
-            "gps_coords": (float(prefs["lat"]), float(prefs["lon"])),
-            "gps_regiao": rs,
-            "gps_mercados": [(m, None) for m in carregar_mercados().get(rs, [])],
-            "gps_raio_atual": 3,
-            "regiao_para_selecionar": rs,
-        })
-    st.session_state["gps_usuario_owner"] = usuario_atual
+    if not st.session_state.get("autenticado", False):
+        exibir_tela_login()
+        st.stop()
 
-if st.session_state.get("pagina_atual") not in (PAGINAS + [PAGINA_PERFIL]):
-    st.session_state["pagina_atual"] = PAGINAS[0]
-for k, v in [
-    ("form_versao", 0), ("valor_produto", ""), ("valor_quantidade", 1),
-    ("valor_preco", 1.00), ("valor_categoria", "✨ Automática"), ("valor_supermercado", ""),
-    ("compra_ativa", False), ("compra_sessao_ids", []),
-]:
-    st.session_state.setdefault(k, v)
+    usuario_atual = str(st.session_state.get("usuario_logado") or "usuario")
+    nome_usuario = str(st.session_state.get("nome_usuario") or usuario_atual)
 
-api_key, origem_api = obter_api_key_gemini()
-if st.session_state.pop("rolar_topo", False):
-    rolar_para_topo()
+    if st.session_state.get("gps_usuario_owner") != usuario_atual:
+        limpar_estado_usuario(incluir_auth=False)
+        prefs = carregar_preferencias_gps(usuario_atual)
+        if prefs.get("lat") is not None and prefs.get("lon") is not None:
+            rs = prefs.get("regiao", "")
+            st.session_state.update({
+                "gps_coords": (float(prefs["lat"]), float(prefs["lon"])),
+                "gps_regiao": rs,
+                "gps_mercados": [(m, None) for m in carregar_mercados().get(rs, [])],
+                "gps_raio_atual": 3,
+                "regiao_para_selecionar": rs,
+            })
+        st.session_state["gps_usuario_owner"] = usuario_atual
 
-ctx = {
-    "usuario": usuario_atual,
-    "nome": nome_usuario,
-    "api_key": api_key,
-    "origem_api": origem_api,
-    "gps_coords": st.session_state.get("gps_coords"),
-    "gps_regiao": st.session_state.get("gps_regiao", ""),
-    "gps_mercados": st.session_state.get("gps_mercados", []),
-    "admins": obter_usuarios_admin(),
-}
+    if st.session_state.get("pagina_atual") not in (PAGINAS + [PAGINA_PERFIL]):
+        st.session_state["pagina_atual"] = PAGINAS[0]
+    for k, v in [
+        ("form_versao", 0), ("valor_produto", ""), ("valor_quantidade", 1),
+        ("valor_preco", 1.00), ("valor_categoria", "✨ Automática"), ("valor_supermercado", ""),
+        ("compra_ativa", False), ("compra_sessao_ids", []), ("compra_ativa_merc", ""), ("compra_ativa_regiao", ""),
+    ]:
+        st.session_state.setdefault(k, v)
 
-if st.query_params.get("app") == "playstore":
-    st.session_state["eh_app_android"] = True
-eh_app_android = bool(st.session_state.get("eh_app_android", False))
+    api_key, origem_api = obter_api_key_gemini()
+    if st.session_state.pop("rolar_topo", False):
+        rolar_para_topo()
 
-renderizar_topo_nubank(ctx["nome"], ctx["usuario"], ctx["gps_regiao"])
-if not eh_app_android:
-    exibir_banner_anuncio_topo()
-renderizar_barra_navegacao()
+    ctx = {
+        "usuario": usuario_atual,
+        "nome": nome_usuario,
+        "api_key": api_key,
+        "origem_api": origem_api,
+        "gps_coords": st.session_state.get("gps_coords"),
+        "gps_regiao": st.session_state.get("gps_regiao", ""),
+        "gps_mercados": st.session_state.get("gps_mercados", []),
+        "admins": obter_usuarios_admin(),
+    }
 
-if msg := st.session_state.pop("msg_sucesso", None):
-    st.success(msg)
-if msg_lim := st.session_state.pop("msg_limite_alerta", None):
-    st.warning(msg_lim)
+    if st.query_params.get("app") == "playstore":
+        st.session_state["eh_app_android"] = True
+    eh_app_android = bool(st.session_state.get("eh_app_android", False))
 
-{
-    PAGINAS[0]: pagina_compra,
-    PAGINAS[1]: pagina_lista,
-    PAGINAS[2]: pagina_graficos,
-    PAGINAS[3]: pagina_historico,
-    PAGINAS[4]: pagina_precos,
-    PAGINAS[5]: pagina_mercados,
-    PAGINA_PERFIL: pagina_perfil,
-}[st.session_state["pagina_atual"]](ctx)
+    renderizar_topo_nubank(ctx["nome"], ctx["usuario"], ctx["gps_regiao"])
+    if not eh_app_android:
+        exibir_banner_anuncio_topo()
+    renderizar_barra_navegacao()
 
-if not eh_app_android:
-    exibir_rodape_anuncio(ctx["gps_regiao"])
+    if msg := st.session_state.pop("msg_sucesso", None):
+        st.success(msg)
+    if msg_lim := st.session_state.pop("msg_limite_alerta", None):
+        st.warning(msg_lim)
+
+    {
+        PAGINAS[0]: pagina_compra,
+        PAGINAS[1]: pagina_lista,
+        PAGINAS[2]: pagina_graficos,
+        PAGINAS[3]: pagina_historico,
+        PAGINAS[4]: pagina_precos,
+        PAGINAS[5]: pagina_mercados,
+        PAGINA_PERFIL: pagina_perfil,
+    }[st.session_state["pagina_atual"]](ctx)
+
+    if not eh_app_android:
+        exibir_rodape_anuncio(ctx["gps_regiao"])
+
+
+_executar_app()
