@@ -2,6 +2,7 @@ import base64
 from datetime import date
 import hashlib
 import html
+import json
 import os
 import re
 import urllib.parse
@@ -925,6 +926,92 @@ def _ao_alternar_item_lista(dono_lista, item_id, chk_key):
     atualizar_item_pre_lista(dono_lista, item_id, Comprado=novo_val)
 
 
+def _montar_texto_whatsapp_lista(df_pre, localizados_mes, ids_reabertos, cod_fam=""):
+    pendentes, comprados = [], []
+    if df_pre is not None and not df_pre.empty:
+        for row in df_pre.to_dict("records"):
+            iid = str(row.get("ID") or "")
+            nome_i = str(row.get("Produto") or "").strip()
+            if not nome_i:
+                continue
+            qtd_i = max(1, int(row.get("Quantidade") or 1))
+            cat_i = str(row.get("Categoria") or "Outros")
+            pego_manual = bool(row.get("Comprado")) and iid not in ids_reabertos
+            esta_ok = pego_manual or (iid in localizados_mes)
+            if esta_ok:
+                comprados.append(f"✅ {nome_i} (x{qtd_i})")
+            else:
+                pendentes.append(f"• {nome_i} (x{qtd_i}) — {cat_i}")
+
+    partes = ["🛒 *Lista de Compras — Listaí*"]
+    if pendentes:
+        partes.append("\n*Falta comprar:*\n" + "\n".join(pendentes[:35]))
+        if len(pendentes) > 35:
+            partes.append(f"... e mais {len(pendentes) - 35} item(ns)")
+    if comprados:
+        partes.append(f"\n*Já OK ({len(comprados)}):*\n" + "\n".join(comprados[:15]))
+        if len(comprados) > 15:
+            partes.append(f"... e mais {len(comprados) - 15} item(ns)")
+    if not pendentes and not comprados:
+        partes.append("\n_(Lista ainda vazia)_")
+
+    if cod_fam:
+        partes.append(
+            f"\n👨‍👩‍👧‍👦 *Código de conexão da Família:* *{cod_fam}*\n"
+            "Para conectar: abra o Listaí → 📝 Lista → 👨‍👩‍👧‍👦 Lista da Família e digite o código acima."
+        )
+    return "\n".join(partes)
+
+
+def _renderizar_botoes_compartilhar_lista(texto_msg, key_suffix, tem_codigo=False, texto_btn=None):
+    if not texto_btn:
+        texto_btn = "📲 Enviar Lista + Código no WhatsApp" if tem_codigo else "📲 Enviar Lista no WhatsApp"
+    wa_url = f"https://api.whatsapp.com/send?text={urllib.parse.quote(texto_msg)}"
+    st.markdown(
+        f'<a href="{html.escape(wa_url)}" target="_top" style="display:flex;align-items:center;justify-content:center;gap:0.45rem;width:100%;box-sizing:border-box;text-decoration:none;background:linear-gradient(125deg,#16A34A 0%,#15803D 100%);color:#FFFFFF;border-radius:13px;padding:0.62rem 1rem;font-size:0.90rem;font-weight:800;text-align:center;box-shadow:0 5px 14px rgba(22,163,74,0.24);margin:0.35rem 0;">{html.escape(texto_btn)}</a>',
+        unsafe_allow_html=True,
+    )
+    txt_js = json.dumps(texto_msg)
+    btn_id = f"cp_{re.sub(r'[^a-zA-Z0-9_]', '_', key_suffix)}"
+    components.html(
+        f"""
+        <button id="{btn_id}" type="button" style="width:100%;background:#FFFFFF;color:#0F172A;border:1.5px solid #CBD5E1;border-radius:12px;padding:8px 12px;font-family:system-ui,-apple-system,sans-serif;font-size:13px;font-weight:700;cursor:pointer;">
+          📋 Copiar texto para colar no WhatsApp
+        </button>
+        <script>
+        const b = document.getElementById("{btn_id}");
+        const t = {txt_js};
+        b.onclick = async () => {{
+          try {{
+            if (navigator.clipboard && navigator.clipboard.writeText) {{
+              await navigator.clipboard.writeText(t);
+            }} else {{
+              throw new Error("no clipboard");
+            }}
+          }} catch (_) {{
+            const ta = document.createElement("textarea");
+            ta.value = t;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          }}
+          b.textContent = "✅ Copiado! Agora é só colar no WhatsApp";
+          b.style.borderColor = "#16A34A";
+          b.style.color = "#15803D";
+          setTimeout(() => {{
+            b.textContent = "📋 Copiar texto para colar no WhatsApp";
+            b.style.borderColor = "#CBD5E1";
+            b.style.color = "#0F172A";
+          }}, 2500);
+        }};
+        </script>
+        """,
+        height=44,
+        scrolling=False,
+    )
+
+
 @_st_fragment
 def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
     df_c, df_v = obter_compras_com_datas(usuario_atual)
@@ -1060,6 +1147,12 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
                         remover_pre_lista(dono_lista, tudo=True)
                         rerun_fragmento()
 
+                _renderizar_botoes_compartilhar_lista(
+                    _montar_texto_whatsapp_lista(df_pre, localizados_mes, ids_reabertos, cod_fam or ""),
+                    "lista_main",
+                    tem_codigo=bool(cod_fam),
+                )
+
                 mask_pend = (~(df_pre["Comprado"].fillna(False).astype(bool) & (~df_pre["ID"].astype(str).isin(ids_reabertos)))) & (~df_pre["ID"].astype(str).isin(localizados_mes.keys()))
                 df_pend = df_pre[mask_pend]
                 if not df_pend.empty:
@@ -1112,8 +1205,14 @@ def renderizar_bloco_lista_interativa(usuario_atual, api_key, gps_regiao):
         with st.expander("👨‍👩‍👧‍👦 Lista da Família (Compartilhada)", expanded=False):
             if cod_fam:
                 st.success(f"Você está conectado à Lista da Família **`{cod_fam}`**.")
-                zap_convite = f"🏠 Entre na nossa Lista de Compras no Listaí!\n\nCódigo: *{cod_fam}*\nAbra a aba 📝 Lista → 👨‍👩‍👧‍👦 Lista da Família e digite esse código."
-                st.link_button("📲 Enviar código no WhatsApp", f"https://wa.me/?text={urllib.parse.quote(zap_convite)}", type="primary", use_container_width=True)
+                df_pre_fam = carregar_pre_lista(dono_lista)
+                ids_reab_fam = obter_ids_reabertos_checklist(dono_lista)
+                loc_mes_fam = localizar_itens_lista_na_compra_mes(df_pre_fam, df_v, mes_hoje, ids_reabertos=ids_reab_fam)
+                _renderizar_botoes_compartilhar_lista(
+                    _montar_texto_whatsapp_lista(df_pre_fam, loc_mes_fam, ids_reab_fam, cod_fam),
+                    "lista_fam",
+                    tem_codigo=True,
+                )
                 if st.button("🚪 Voltar para minha lista pessoal", use_container_width=True, key="btn_sair_fam"):
                     try:
                         definir_grupo_lista(usuario_atual, "")
@@ -1794,7 +1893,7 @@ def pagina_precos(ctx):
 
     zap_df = df_db.sort_values(by="Preço Unitário", ascending=True).head(5)
     zap = "\n".join(["🛒 *Melhores preços no Listaí:*", ""] + [f"• *{r['Produto']}*: R$ {r['Preço Unitário']:.2f} ({r['Supermercado']} - {r['Região']})" for r in zap_df.to_dict("records")])
-    st.link_button("📲 Enviar melhores preços no WhatsApp", f"https://wa.me/?text={urllib.parse.quote(zap)}", type="primary", use_container_width=True)
+    _renderizar_botoes_compartilhar_lista(zap, "precos", texto_btn="📲 Enviar melhores preços no WhatsApp")
 
     if usuario_atual in ctx["admins"]:
         with st.expander("👑 Admin — Limpar comunidade"):
